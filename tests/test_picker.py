@@ -48,3 +48,14 @@ class PickerTests(unittest.TestCase):
             main()
         choose.assert_not_called()
         discover.assert_called_once()
+
+
+class PagingTests(unittest.TestCase):
+    def test_paging(self):
+        picker = Picker({str(i): "" for i in range(60)})
+        picker.key("\x1b[6~", 20)
+        self.assertEqual(picker.index, 13)
+        picker.key("\x1b[F")
+        self.assertEqual(picker.index, 59)
+        picker.key("\x1b[H")
+        self.assertEqual(picker.index, 0)

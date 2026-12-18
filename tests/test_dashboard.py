@@ -7,7 +7,7 @@ from rich.console import Console
 from runner_top.dashboard import View, render
 from runner_top.github import collect, job_info
 from runner_top.hosting import hosting
-from runner_top.metrics import History, demo, sample
+from runner_top.metrics import History, demo, duration, sample, window
 from runner_top.models import Job, Snapshot
 
 
@@ -38,8 +38,12 @@ class DashboardTests(unittest.TestCase):
         h = History()
         h.add(100, demo(0))
         h.add(130, demo(1))
-        self.assertEqual(len(h.points), 7)
-        self.assertIsNone(h.points[1][0][0])
+        h.add(160, None)
+        h.add(190, demo(3))
+        points, cadence = window(h.points, 30)
+        self.assertEqual((len(points), cadence), (4, 30))
+        self.assertEqual(points[2], ((None, None, None), True))
+        self.assertEqual(duration(3724), "1:02:04")
 
     @patch("runner_top.github.api", return_value={"workflow_runs": []})
     @patch("runner_top.github.pages")
@@ -79,24 +83,42 @@ class DashboardTests(unittest.TestCase):
         for width, height in [(80, 24), (120, 40), (60, 18)]:
             console = Console(width=width, height=height)
             with console.capture() as captured:
-                console.print(render(a, v, snap, [sample(snap)], width, height))
+                console.print(
+                    render(a, v, snap, [(snap.stamp, sample(snap))], width, height)
+                )
             lines = captured.get().splitlines()
             self.assertLessEqual(len(lines), height)
             self.assertIn("RUNNER", lines[0])
-            self.assertTrue(any("ci-runner" in line for line in lines))
+            self.assertTrue(any("Build / Test" in line for line in lines))
+            self.assertEqual(any("ci-runner" in line for line in lines), width >= 72)
+            self.assertEqual("s/grid" in captured.get(), height >= 20)
 
     def test_selection_removed_and_stale(self):
         a = SimpleNamespace(demo=True, repo="", once=False, graphics=None, png=None)
         snap = demo(0)
-        view = View(selected=999, details=True)
+        view = View(
+            selected=999,
+            details=True,
+            saved=Job(999, "queued", "Test", "Old", "main"),
+            saved_at=snap.stamp,
+        )
         console = Console(width=80, height=24)
         with console.capture() as result:
             console.print(
-                render(a, view, snap, [sample(snap)], 80, 24, "API unavailable")
+                render(
+                    a,
+                    view,
+                    snap,
+                    [(snap.stamp, sample(snap))],
+                    80,
+                    24,
+                    "API unavailable",
+                )
             )
         self.assertIn("STALE", result.get())
         self.assertIn("left the active list", result.get())
-        self.assertFalse(view.details)
+        self.assertTrue(view.details)
+        self.assertIn("Test / Old", result.get())
 
     @patch("runner_top.dashboard.webbrowser.open")
     def test_open_selected(self, browser):
@@ -109,3 +131,97 @@ class DashboardTests(unittest.TestCase):
         job.url = "https://github.com/example/project/actions/runs/2/job/3"
         view.handle("o", snap)
         browser.assert_called_once_with(job.url)
+
+    def test_filter_survives_details(self):
+        v = View(query="Build")
+        snap = demo(0)
+        v.handle("\r", snap)
+        v.handle("?", snap)
+        v.handle("\x1b", snap)
+        self.assertTrue(v.details)
+        v.handle("\x1b", snap)
+        self.assertFalse(v.details)
+        self.assertEqual(v.query, "Build")
+        v.handle("f", snap)
+        v.handle("\x15", snap)
+        self.assertEqual(v.query, "")
+
+    def test_partial_and_failure(self):
+        a = SimpleNamespace(demo=True, repo="", once=False, graphics=None, png=None)
+        snap = demo(0)
+        snap.notes = ["Incomplete run list"]
+        v = View()
+        console = Console(width=60, height=16)
+        with console.capture() as cap:
+            console.print(render(a, v, snap, [], 60, 16))
+        self.assertIn("PARTIAL", cap.get())
+        self.assertIn("Observed", cap.get())
+        v.handle("x", snap)
+        with console.capture() as cap:
+            console.print(render(a, v, snap, [], 60, 16))
+        self.assertIn("#42", cap.get())
+
+    def test_no_false_zero(self):
+        from runner_top.dashboard import summary
+
+        self.assertNotIn(
+            "0 running", summary(Snapshot(stamp=0), "offline", 80)[0].plain
+        )
+
+    def test_sparse_history(self):
+        for seconds in [30, 90, 240]:
+            h = History()
+            for t in [0, 1, 2, 4, 5]:
+                h.add(seconds * t, demo(t))
+            data, interval = window(h.points, 60)
+            self.assertEqual(interval, seconds)
+            self.assertEqual(len(data), 6)
+            self.assertIsNone(data[3][0][0])
+
+    def test_cancel_filter_and_recover_details(self):
+        snap = demo(0)
+        v = View(selected=0, query="Build")
+        for key in "fzzz\x1b":
+            v.handle(key, snap)
+        self.assertEqual((v.query, v.selected), ("Build", 0))
+        v.handle("\r", snap)
+        a = SimpleNamespace(demo=True, repo="", once=False, graphics=None, png=None)
+        console = Console(width=80, height=24)
+        for data, warning in [(Snapshot(notes=["incomplete"]), True), (snap, False)]:
+            with console.capture() as cap:
+                console.print(render(a, v, data, [], 80, 24))
+            self.assertEqual("last known details" in cap.get(), warning)
+            self.assertTrue(v.details)
+
+    def test_warning_and_coverage(self):
+        from runner_top.dashboard import summary
+
+        snap = demo(0)
+        snap.notes = ["Some jobs missing"]
+        text = "\n".join(
+            line.plain for line in summary(snap, "Network unavailable", 56)
+        )
+        for marker in ("STALE", "PARTIAL", "Some jobs missing", "Network unavailable"):
+            self.assertIn(marker, text)
+
+    def test_sparse_indicators(self):
+        from runner_top.graphics import graphs
+
+        h = History()
+        snap = demo(0)
+        h.add(0, Snapshot())
+        h.add(30, None)
+        snap.notes = ["Incomplete"]
+        h.add(60, snap)
+        self.assertTrue(graphs(h.points, 80, 1)[0].plain.endswith("─!*"))
+
+    def test_failure_open(self):
+        with patch("runner_top.dashboard.webbrowser.open") as browser:
+            snap = demo(0)
+            snap.done[-1]["html_url"] = (
+                "https://github.com/example/project/actions/runs/1"
+            )
+            view = View()
+            for key in "xo":
+                view.handle(key, snap)
+            browser.assert_called_once_with(snap.done[-1]["html_url"])

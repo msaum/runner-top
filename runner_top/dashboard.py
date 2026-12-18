@@ -10,7 +10,8 @@ from rich.text import Text
 
 from .graphics import graphs
 from .hosting import hosting
-from .metrics import oldest
+from .metrics import SERIES, duration, oldest
+from .models import Job
 
 
 def clean(s):
@@ -23,8 +24,15 @@ def cell(value, width, style=""):
     return t
 
 
-def duration(seconds):
-    return "—" if seconds is None else f"{seconds // 60}:{seconds % 60:02}"
+RUN, QUEUE, AGE = [c for _, _, c in SERIES]
+
+
+def failures(snap):
+    return [
+        r
+        for r in snap.done
+        if r.get("conclusion") in ("failure", "timed_out", "startup_failure")
+    ]
 
 
 GROUPS = ("target", "group", "workflow")
@@ -35,8 +43,10 @@ HELP = [
     "o            Open selected job on GitHub",
     "g            Group by labels, runner group or workflow",
     "s            Sort by age, state or name",
-    "f            Filter jobs • Enter applies • Esc clears",
+    "f            Filter jobs • Enter applies • Esc cancels",
     "c            Cycle compact, full and hidden charts",
+    "x            Recent failures",
+    "PgUp / PgDn  Move by page",
     "r            Poll GitHub",
     "?            Toggle help",
     "q            Quit",
@@ -51,10 +61,15 @@ class View:
     selected: int | None = None
     query: str = ""
     editing: bool = False
+    original: tuple[str, int | None] = ("", None)
     details: bool = False
     help: bool = False
     scroll: int = 0
     message: str = ""
+    recent: bool = False
+    saved: Job | None = None
+    saved_at: float = 0
+    failure_index: int = 0
 
     def rows(self, snap):
         groups = defaultdict(list)
@@ -92,6 +107,8 @@ class View:
                 self.editing = False
             elif key == "\x1b":
                 self.editing = False
+                self.query, self.selected = self.original
+            elif key == "\x15":
                 self.query = ""
             elif key in ("\x7f", "\b"):
                 self.query = self.query[:-1]
@@ -104,24 +121,52 @@ class View:
             self.help = not self.help
             self.scroll = 0
         elif key == "\x1b":
-            self.help = self.details = False
-            self.query = ""
-        elif key in ("k", "j", "\x1b[A", "\x1b[B"):
-            delta = 1 if key in ("j", "\x1b[B") else -1
-            if self.help or self.details:
+            if self.help:
+                self.help = False
+            elif self.recent:
+                self.recent = False
+            elif self.details:
+                self.details = False
+            else:
+                self.query = ""
+            self.scroll = 0
+        elif key == "x":
+            self.recent = not self.recent
+            self.help = False
+            self.failure_index = 0
+        elif key in ("k", "j", "\x1b[A", "\x1b[B", "\x1b[5~", "\x1b[6~"):
+            delta = 1 if key in ("j", "\x1b[B", "\x1b[6~") else -1
+            if key.endswith("~"):
+                delta *= max(1, height // 2)
+            if self.help:
+                self.scroll = max(0, self.scroll + delta)
+            elif self.recent:
+                self.failure_index = max(
+                    0, min(len(failures(snap)) - 1, self.failure_index + delta)
+                )
+            elif self.details:
                 self.scroll = max(0, self.scroll + delta)
             elif jobs:
                 self.selected = jobs[max(0, min(len(jobs) - 1, pos + delta))].id
-        elif key in ("\r", "\n") and jobs:
+        elif (
+            key in ("\r", "\n")
+            and not (self.help or self.recent)
+            and (jobs or self.details)
+        ):
             self.details = not self.details
+            if self.details:
+                self.saved = jobs[pos]
+                self.saved_at = snap.stamp
+                self.selected = self.saved.id
             self.scroll = 0
         elif key == "g":
             self.group = (self.group + 1) % 3
         elif key == "s":
             self.sort = (self.sort + 1) % 3
         elif key == "f":
+            self.original = (self.query, self.selected)
             self.editing = True
-            self.details = self.help = False
+            self.details = self.help = self.recent = False
         elif key == "c":
             self.mode = {
                 "auto": "full" if height < 30 else "hidden",
@@ -129,10 +174,23 @@ class View:
                 "hidden": "compact",
                 "compact": "full",
             }[self.mode]
-        elif key == "o" and jobs:
-            url = jobs[pos].url
+        elif key == "o" and not self.help:
+            if self.recent:
+                failed = failures(snap)
+                url = (
+                    failed[self.failure_index].get("html_url", "")
+                    if self.failure_index < len(failed)
+                    else ""
+                )
+            elif self.details and self.saved:
+                url = self.saved.url
+            elif jobs:
+                url = jobs[pos].url
+            else:
+                return
             if re.fullmatch(
-                r"https://github\.com/[\w.-]+/[\w.-]+/actions/runs/\d+/job/\d+", url
+                r"https://github\.com/[\w.-]+/[\w.-]+/actions/runs/\d+(?:/job/\d+)?",
+                url,
             ):
                 if not webbrowser.open(url):
                     self.message = "No browser available"
@@ -142,150 +200,246 @@ class View:
             return key
 
 
-def details(j):
-    lines = [Text(clean(f"{j.workflow} / {j.name}  •  {j.ref}"), "bold cyan")]
+def details(j, stamp):
+    lines = [Text(clean(f"{j.workflow} / {j.name}  •  {j.ref}"), "bold")]
+    step = next((n for n, status in j.steps if status == "in_progress"), None)
+    lines.append(
+        Text(
+            clean(
+                f"{j.state.replace('in_progress', 'running')}  {duration(j.age(stamp))}  {step or ''}"
+            ),
+            QUEUE if j.state == "queued" else RUN,
+        )
+    )
     for label, value in [
-        ("State", j.state),
+        ("Runner", j.runner or "Unassigned"),
+        ("Group", j.group),
         ("Labels", j.target),
         ("Hosting", hosting(j)),
-        ("Runner", j.runner or "Unassigned"),
-        ("Runner ID", j.runner_id),
-        ("Group", j.group),
-        ("Group ID", j.group_id),
-        ("Job URL", j.url),
     ]:
         lines.append(Text(f"{label:11}", "dim") + Text(clean(value or "—")))
     for name, status in j.steps:
         lines.append(
-            Text(f"{status:14}", "green" if status == "success" else "cyan")
+            Text(
+                f"{status:14}",
+                {"failure": "red", "success": "green", "in_progress": RUN}.get(
+                    status, "dim"
+                ),
+            )
             + Text(clean(name))
         )
+    lines.extend(
+        [
+            Text(
+                f"Runner ID  {j.runner_id or '—'}    Group ID  {j.group_id or '—'}",
+                "dim",
+            ),
+            Text(clean(j.url), "underline"),
+        ]
+    )
     return lines
+
+
+def summary(snap, error, w):
+    if not snap.stamp:
+        return [
+            Text(
+                "Loading GitHub Actions…"
+                if error.startswith("Loading")
+                else "No data • " + clean(error),
+                "yellow",
+            )
+        ]
+    counts = Counter(j.state for j in snap.jobs)
+    age = max(0, int(time.time() - snap.stamp))
+    partial = bool(snap.notes)
+    stamp = f"{'STALE' if error else 'Updated'} {duration(age)} ago"
+    if partial:
+        stamp += "  PARTIAL*"
+    status = Text(stamp, "bold yellow" if error or partial else "dim")
+    status.append(f"  {snap.fetched}/{snap.runs} runs")
+    if snap.done:
+        n = len(failures(snap))
+        status.append(f"  {n}/{len(snap.done)} failed [x]", "bold red" if n else "dim")
+    summary = Text("Observed  " if partial else "", "yellow")
+    summary.append(f"{counts['in_progress']} running  ", "bold " + RUN)
+    summary.append(f"{counts['queued']} queued  ", "bold " + QUEUE)
+    if counts["queued"]:
+        summary.append(
+            "oldest " + duration(oldest(snap, "queued")) + "  ", "bold " + AGE
+        )
+    extra = "  ".join(f"{counts[k]} {k}" for k in ("waiting", "pending") if counts[k])
+    longest = "longest " + duration(oldest(snap, "in_progress"))
+    if counts["in_progress"] and summary.cell_len + len(extra) + len(longest) + 2 <= w:
+        summary.append(longest + "  ", "dim")
+    lines = [status, summary]
+    if summary.cell_len + len(extra) <= w:
+        summary.append(extra)
+    elif extra:
+        lines.append(Text(extra))
+    if error:
+        lines.append(Text(clean(error), "yellow"))
+    if partial:
+        lines.append(Text(clean("* " + " • ".join(snap.notes)), "yellow"))
+    return lines
+
+
+def table(v, groups, selected, snap, w, once):
+    lines = []
+    focus = 0
+    headings = []
+    rw = min(30, w // 4) if w >= 68 else 0
+    refw = min(16, w // 6) if w >= 46 else 0
+    nw = max(6, w - 21 - rw - refw)
+
+    def row(state, age, name, ref, runner):
+        style = {"running": RUN, "queued": QUEUE}.get(state, "")
+        line = (
+            cell(state, 9, style)
+            + Text(age.rjust(8) + "  ", AGE if state == "queued" else "")
+            + cell(name, nw)
+        )
+        if refw:
+            line += Text(" ") + cell(ref, refw - 1, "dim")
+        if rw:
+            if len(runner) >= rw:
+                runner = runner[: rw - 8] + "…" + runner[-6:]
+            line += Text(" ") + cell(runner, rw - 1)
+        return line
+
+    header = Text("  ") + row("STATE", "AGE", "WORKFLOW / JOB", "REF", "RUNNER")
+    for group, items in groups:
+        states = Counter(j.state for j in items)
+        labels = "  ".join(
+            f"{n} {s.replace('in_progress', 'running')}" for s, n in states.items()
+        )
+        headings.append(len(lines))
+        lines.append(Text(clean(group), "bold") + Text("   " + labels, "dim"))
+        for j in items:
+            chosen = j == selected and not once
+            if chosen:
+                focus = len(lines)
+            name = f"{j.workflow} / {j.name}" if v.group != 2 else j.name
+            if len(name) > nw and len(j.workflow) > nw // 2 and v.group != 2:
+                name = j.workflow[: max(4, nw // 3)] + "… / " + j.name
+            line = Text("› " if chosen else "  ") + row(
+                j.state.replace("in_progress", "running"),
+                duration(j.age(snap.stamp)),
+                name,
+                j.ref,
+                j.runner or "—",
+            )
+            if chosen:
+                line = Text(line.plain, "bold reverse")
+            lines.append(line)
+    return header, lines, focus, headings
 
 
 def render(a, v, snap, history, width, height, error=""):
     w = max(12, width - 4)
-    counts = Counter(j.state for j in snap.jobs)
-    age = max(0, int(time.time() - snap.stamp))
-    status = "STALE" if error and snap.stamp else "updated"
-    freshness = f"{status} {age}s ago" if snap.stamp else "no sample"
-    summary = Text(f"{counts['in_progress']} running  ", "bold cyan") + Text(
-        f"{counts['queued']} queued  ", "magenta"
-    )
-    summary.append(
-        f"{counts['waiting']} waiting  {counts['pending']} pending  {freshness}",
-        "yellow" if error else "",
-    )
-    failed = [
-        r
-        for r in snap.done
-        if r["conclusion"] in ("failure", "timed_out", "startup_failure")
-    ]
-    sub = Text(
-        f"{snap.fetched}/{snap.runs} runs  •  longest {duration(oldest(snap, 'in_progress'))}  •  oldest Q {duration(oldest(snap, 'queued'))}  •  {len(failed)}/{len(snap.done)} failed",
-        "dim",
-    )
-    pinned = [summary, sub]
-    mode = v.mode if v.mode != "auto" else ("compact" if height < 30 else "full")
-
+    pinned = summary(snap, error, w)
     groups = v.rows(snap)
     jobs = [j for _, items in groups for j in items]
     selected = next((j for j in jobs if j.id == v.selected), None)
+    if selected and v.details:
+        v.saved = selected
+        v.saved_at = snap.stamp
     if not selected:
-        if v.details:
-            v.message = "Selected job left the active list"
-        selected = jobs[0] if jobs else None
-        v.selected = selected.id if selected else None
-        v.details = False
-    use_chart = not (
-        v.details or v.help or mode == "hidden" or height < 15 or width < 45
-    )
-    if a.png or (a.graphics and use_chart and not a.once):
-        pinned += a.graphics.prepare(
-            history,
-            width,
-            36 if a.once else (12 if mode == "compact" else height),
-            a.png,
-        )
-    elif a.graphics and a.graphics.payload:
-        a.graphics.clear()
-    if use_chart and not a.once and not a.graphics:
-        pinned += graphs(history, width, 12 if mode == "compact" else height - 2)
-    if error or snap.notes:
+        if v.details and v.saved:
+            reason = (
+                "Job absent from partial results"
+                if snap.notes
+                else "Selected job left the active list"
+            )
+            pinned.append(Text(reason + " • last known details", "yellow"))
+            selected = v.saved
+        else:
+            selected = jobs[0] if jobs else None
+            v.selected = selected.id if selected else None
+            v.details = False
+    if v.editing or v.query:
         pinned.append(
-            Text(clean(error or "Partial • " + " • ".join(snap.notes)), "yellow")
+            Text(
+                f"Filter {len(jobs)}/{len(snap.jobs)}  "
+                + v.query
+                + ("▏" if v.editing else ""),
+                "cyan",
+            )
         )
-    if v.query or v.editing:
-        pinned.append(Text("Filter  " + v.query + ("▏" if v.editing else ""), "cyan"))
     if v.message:
         pinned.append(Text(v.message, "yellow"))
-    lines = []
-    focus = 0
-    if v.help:
-        lines = [Text(s) for s in HELP] + [Text("Recent failed workflows", "red")]
-        lines.extend(
-            Text(
-                clean(f"#{r['run_number']}  {r['name']}  {r.get('head_branch') or ''}")
+    mode = (
+        v.mode
+        if v.mode != "auto"
+        else ("hidden" if height < 20 else "compact" if height < 30 else "full")
+    )
+    budget = min(
+        height - 9 - len(pinned), height // 3 if v.mode == "auto" else height // 2
+    )
+    charts = not (
+        a.once
+        or not history
+        or v.details
+        or v.help
+        or v.recent
+        or mode == "hidden"
+        or width < 45
+        or budget < 4
+    )
+    if a.png or (a.graphics and charts and budget >= 6):
+        rows = 18 if a.png else 6 if mode == "compact" else min(24, budget)
+        pinned += a.graphics.prepare(history, width, rows, a.png, len(pinned) + 2)
+    else:
+        if a.graphics and a.graphics.payload:
+            a.graphics.clear()
+        if charts:
+            pinned += graphs(
+                history,
+                width,
+                1
+                if mode == "compact"
+                else min(3 if v.mode == "auto" else 6, (budget - 1) // 3),
             )
-            for r in failed
-        )
+    focus = 0
+    headings = []
+    failed = failures(snap)
+    footer = "↑↓ select  ↵ details  f filter  c charts  r refresh  ? help  q quit"
+    if w < 69:
+        footer = "↑↓ select  ↵ details  ? help  q quit"
+    if v.help:
+        lines = [Text(s) for s in HELP]
+        footer = "↑↓ scroll  Esc back  q quit"
+    elif v.recent:
+        pinned.append(Text("Recent failed workflows", "red"))
+        v.failure_index = max(0, min(v.failure_index, len(failed) - 1))
+        focus = v.failure_index
+        lines = [
+            Text(
+                clean(
+                    f"{'›' if i == focus else ' '} #{r['run_number']}  {r['name']}  {r.get('head_branch') or ''}"
+                ),
+                "reverse" if i == focus else "",
+            )
+            for i, r in enumerate(failed)
+        ] or [Text("No recent failures" if snap.done else "No recent results")]
+        footer = "↑↓ select  o open  Esc back  q quit"
     elif v.details and selected:
-        for line in details(selected):
+        lines = []
+        for line in details(selected, v.saved_at):
             while line.cell_len > w:
-                chunk = cell(line.plain, w)
-                n = max(1, len(chunk.plain.rstrip("… ")))
+                n = max(1, len(cell(line.plain, w).plain.rstrip("… ")))
                 lines.append(line[:n])
                 line = line[n:]
             lines.append(line)
+        footer = "↑↓ scroll  o open  Esc back  q quit"
     else:
-        rw = max(8, min(30, (w - 18) // 3))
-        refw = max(7, min(16, w // 6))
-
-        def row(state, age, runner, ref, name):
-            return (
-                cell(state, 9)
-                + cell(age, 8)
-                + cell(
-                    runner
-                    if len(runner) <= rw
-                    else runner[: rw - 7] + "…" + runner[-6:],
-                    rw,
-                    "magenta",
-                )
-                + Text(" ")
-                + cell(ref, refw, "cyan")
-                + Text(" ")
-                + Text(clean(name))
-            )
-
+        header, lines, focus, headings = table(v, groups, selected, snap, w, a.once)
         if jobs:
-            pinned.append(
-                Text("  ") + row("STATE", "AGE", "RUNNER", "REF", "WORKFLOW / JOB")
-            )
-        for group, items in groups:
-            kinds = {hosting(j) for j in items}
-            hint = next(iter(kinds)) if len(kinds) == 1 else "mixed / unknown"
-            states = Counter(j.state for j in items)
-            labels = "  ".join(
-                f"{n} {s.replace('in_progress', 'running')}" for s, n in states.items()
-            )
-            lines.append(Text(clean(f"{group}  •  {labels}  •  {hint}"), "bold cyan"))
-            for j in items:
-                chosen = j == selected and not a.once
-                if chosen:
-                    focus = len(lines)
-                line = Text("› " if chosen else "  ") + row(
-                    j.state.replace("in_progress", "running"),
-                    duration(j.age(snap.stamp)),
-                    j.runner or "—",
-                    j.ref,
-                    f"{j.workflow} / {j.name}",
-                )
-                if chosen:
-                    line.stylize("reverse")
-                lines.append(line)
-        if not jobs:
-            lines.append(
+            pinned.append(header)
+            if w >= 86:
+                footer = f"g {GROUPS[v.group]}  s {SORTS[v.sort]}  " + footer
+        else:
+            lines = [
                 Text(
                     "No matching jobs"
                     if v.query
@@ -294,7 +448,7 @@ def render(a, v, snap, history, width, height, error=""):
                     else "No jobs available",
                     "dim",
                 )
-            )
+            ]
         if failed and (a.once or not jobs):
             lines.append(Text("Recent failed workflows", "red"))
             lines.extend(
@@ -306,22 +460,22 @@ def render(a, v, snap, history, width, height, error=""):
                 for r in failed[:5]
             )
     limit = max(1, height - 3 - len(pinned))
-    if v.details or v.help:
+    if v.help or (v.details and not v.recent):
         v.scroll = min(v.scroll, max(0, len(lines) - limit))
     else:
         v.scroll = max(0, min(len(lines) - limit, focus - limit // 2))
-    for line in pinned + lines:
+    visible = lines[v.scroll : v.scroll + limit]
+    if headings and v.scroll not in headings and limit > 2:
+        visible[0] = lines[max(h for h in headings if h < v.scroll)]
+    for line in pinned + visible:
         line.no_wrap = True
         line.overflow = "ellipsis"
     title = ("DEMO  " if a.demo else "") + "RUNNER TOP  " + a.repo
-    footer = (
-        "snapshot"
-        if a.once
-        else f"g {GROUPS[v.group]}   s {SORTS[v.sort]}   f filter   ↵ details   ? help   q quit"
-    )
+    if v.editing:
+        footer = "Enter apply  Ctrl-U clear  Esc cancel"
     return Panel(
-        Group(*pinned, *lines[v.scroll : v.scroll + limit]),
-        title=title,
-        subtitle=footer,
+        Group(*pinned, *visible),
+        title=cell(title, min(w, len(title))),
+        subtitle="snapshot" if a.once else cell(footer, min(w, len(footer))),
         border_style="cyan",
     )

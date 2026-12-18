@@ -11,7 +11,7 @@ from functools import lru_cache
 
 from rich.text import Text
 
-from .metrics import SERIES, series
+from .metrics import SERIES, axis_label, metric_value, series, window
 
 try:
     from PIL import Image, ImageDraw, ImageFont
@@ -19,25 +19,24 @@ except ImportError:
     Image = None
 
 
-def graphs(history, width, height):
-    depth = max(1, min(6, (height - 10) // 3))
+def graphs(history, width, depth):
     gutter = 18 if width >= 60 else 13
     span = max(1, min(720, width - 4 - gutter))
-    window = list(history)[-span:]
+    data, cadence = window(history, span)
     step = 12 if span <= 120 else 24 if span <= 240 else 60
     axis = [" "] * span
     for age in range(0, span, step):
-        label = "last" if not age else f"−{age // 12}m"
+        label = axis_label(age, cadence)
         end = span - age
         if end >= len(label):
             axis[end - len(label) : end] = label
     lines = []
     for i, (label, unit, color) in enumerate(SERIES):
-        samples = series(window, i)
+        samples = series(data, i)
         peak = max((v for v, _ in samples if v is not None), default=None)
 
         def fmt(v):
-            return "—" if v is None else str(v) if i < 2 else f"{v:.1f}"
+            return metric_value(i, v)
 
         current, partial = samples[-1]
         heading = f"{label} {fmt(current)}{unit if current is not None else ''}"
@@ -61,12 +60,16 @@ def graphs(history, width, height):
                 block = " ▁▂▃▄▅▆▇█"[max(0, min(8, level - 8 * (depth - row)))]
                 if row == depth and not value:
                     block = "·" if value is None else "─"
+                if row == depth and missing:
+                    block = "!" if value is None else "*"
                 if block == " ":
                     line.append(grid, "bright_black")
                 else:
                     line.append(block, "yellow" if missing else color)
             lines.append(line)
-    lines.append(Text("5s/grid".ljust(gutter - 1) + "└" + "".join(axis), "dim"))
+    lines.append(
+        Text(f"~{cadence}s/grid".ljust(gutter - 1) + "└" + "".join(axis), "dim")
+    )
     return lines
 
 
@@ -82,7 +85,8 @@ def chart(history, cols, rows):
     margin = 142 if cols >= 60 else 90
     right = width - 24
     count = min(720, max(12, (right - margin) // 8))
-    data = list(history)[-count:]
+    data, cadence = window(history, count)
+    count = max(12, len(data))
 
     def x(age):
         return right - round(age * (right - margin) / (count - 1))
@@ -104,7 +108,7 @@ def chart(history, cols, rows):
         peak = max((v for v in vals if v is not None), default=None)
 
         def fmt(v):
-            return "—" if v is None else str(v) if i < 2 else f"{v:.1f}"
+            return metric_value(i, v)
 
         d.rectangle((0, y + 4, 3, y + band - 4), fill=color)
         d.text((12, y + 3), label, font=font(14), fill=color)
@@ -135,7 +139,7 @@ def chart(history, cols, rows):
             if i == 2:
                 d.text(
                     (px, height - 12),
-                    f"−{age // 12}m" if age else "last",
+                    axis_label(age, cadence),
                     anchor="mm",
                     font=font(13),
                     fill=muted,
@@ -182,6 +186,21 @@ def chart(history, cols, rows):
                 (px - 5, py - 5, px + 5, py + 5), fill=amber if partial else color
             )
             d.ellipse((px - 2, py - 2, px + 2, py + 2), fill=ink)
+        # Keep annotation glyphs above the fills and point markers.
+        for idx, (_, flagged) in enumerate(data):
+            px = x(len(data) - 1 - idx)
+            if flagged:
+                d.text(
+                    (px, top),
+                    "!" if data[idx][0][0] is None else "*",
+                    font=font(14),
+                    fill=amber,
+                    anchor="mt",
+                    stroke_width=1,
+                    stroke_fill="#091422",
+                )
+            elif vals[idx] is None:
+                d.ellipse((px - 1, base - 1, px + 1, base + 1), fill=muted)
     return img.resize((width * 3 // 4, height * 3 // 4), Image.Resampling.LANCZOS)
 
 
@@ -191,10 +210,10 @@ class Graphics:
         self.payload = ""
         self.ident = os.getpid()
 
-    def prepare(self, history, width, height, path):
+    def prepare(self, history, width, rows, path, top):
         cols = max(20, width - 4)
-        rows = max(6, min(24, height // 2))
-        key = (cols, rows, tuple(history))
+        self.top = top
+        key = (cols, rows, top, tuple(history))
         if key != self.key:
             self.key = key
             img = chart(history, cols, rows)
@@ -221,7 +240,7 @@ class Graphics:
     def show(self):
         if self.payload and self.pending:
             self.pending = False
-            sys.stdout.write("\0337\033[4;3H" + self.payload + "\0338")
+            sys.stdout.write(f"\0337\033[{self.top};3H" + self.payload + "\0338")
             sys.stdout.flush()
 
     def clear(self):

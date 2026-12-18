@@ -2,18 +2,53 @@ import json
 import re
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import datetime
+from threading import Lock
 
 from .models import Job, Snapshot
 
+# The CLI has one active UI. Cancel only gh children owned by this process.
+_lock = Lock()
+_children = set()
+_stopping = False
+
+
+@contextmanager
+def request_session():
+    global _stopping
+    with _lock:
+        _stopping = False
+    try:
+        yield
+    finally:
+        with _lock:
+            _stopping = True
+            for child in _children:
+                child.kill()
+
 
 def run(*args):
-    p = subprocess.run(args, capture_output=True, text=True, timeout=15)
-    if p.returncode:
-        raise RuntimeError(
-            (p.stderr.strip() or "command failed").splitlines()[-1][:180]
+    with _lock:
+        if _stopping:
+            raise RuntimeError("GitHub request cancelled")
+        child = subprocess.Popen(
+            args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
         )
-    return p.stdout
+        _children.add(child)
+    try:
+        stdout, stderr = child.communicate(timeout=15)
+        if child.returncode:
+            raise RuntimeError(
+                (stderr.strip() or "command failed").splitlines()[-1][:180]
+            )
+        return stdout
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.communicate()
+        with _lock:
+            _children.discard(child)
 
 
 def api(path):

@@ -11,7 +11,7 @@ runner-top -R OWNER/REPO
 
 The dashboard uses the active GitHub CLI credentials through read-only `gh api` calls to github.com. For narrowly scoped access use a fine-grained token with Actions read permission on the selected repository via GH_TOKEN. No organization administration or cloud credentials are needed. The program does not save tokens.
 
-Run `runner-top` to choose a repository. Type any part of the owner or repository name to filter, use ↑/↓ to select and press Enter to monitor. Ctrl-U clears the search and Esc cancels. The list loads progressively, most recently pushed first. It includes accessible repositories that are neither archived nor disabled, even if they have no workflows. Push dates describe repository activity, not current CI activity.
+Run `runner-top` to choose a repository. Type any part of the owner or repository name to filter, use ↑/↓ to select and press Enter to monitor. Page Up, Page Down, Home and End move through the results. Ctrl-U clears the search and Esc cancels. The list loads progressively, most recently pushed first. It includes accessible repositories that are neither archived nor disabled, even if they have no workflows. Push dates describe repository activity, not current CI activity.
 
 Use `-R OWNER/REPO` to skip the picker. For `--once`, `--png` and noninteractive output without `-R`, the first repository with an enabled workflow is selected automatically. No selection is saved. Demo mode stays offline.
 
@@ -41,20 +41,25 @@ runner-top --demo
 | o | Open the selected job in your browser |
 | g | Group by requested labels, assigned group or workflow |
 | s | Sort by age, state or name within each group |
-| f | Filter the list as you type. Enter applies and Esc clears |
+| f | Filter the list as you type. Enter applies, Ctrl-U clears, and Esc cancels edits |
 | c | Cycle compact, full and hidden charts |
-| ? | Show controls and recent failed workflows |
+| x | Inspect recent failed workflows. Use o to open one |
+| PgUp / PgDn | Move through jobs or details |
+| Esc | Close the current view, then clear the filter |
+| ? | Show controls |
 | r / q | Refresh / quit |
 
 ## Reading the dashboard
 
 The top two lines describe the entire repository, even while filtering. They show job states, time since the last update, active workflow runs fetched versus known, longest runtime, oldest queued job age and failures among up to 30 recently completed workflow runs. Failure counts include timeouts and startup failures. Waiting and pending jobs stay separate from queued jobs.
 
-The charts share a time axis ending at the latest poll. Each position covers five seconds. Gaps between polls are unobserved. The orange chart shows the oldest queued job in minutes. Job age uses the start time for running jobs and creation time otherwise. Queued age may include time spent waiting on dependencies. Times in the table are minutes and seconds as of the last successful poll.
+The charts share a time axis ending at the latest poll. Horizontal spacing adapts to recent poll intervals. The demo polls every five seconds. Live graphs use actual observation times and an approximate grid. A dash at the baseline means zero, a dot means missing, ! marks a failed poll and * marks a partial result. The orange chart shows the oldest queued job age. Job age uses the start time for running jobs and creation time otherwise. Queued age may include time spent waiting on dependencies. Times use M:SS or H:MM:SS as of the last successful poll.
+
+Automatic mode hides charts below 20 rows, uses compact charts below 30 rows and keeps larger charts near one third of the screen. Narrow screens prioritize workflow names. Press Enter for the runner and current step. If a job disappears during inspection, its last details stay available until you exit.
 
 The initial grouping uses requested labels. Open details to compare them with the assigned runner and group. A self-hosted label describes a request. A question mark indicates a hosting guess based on a conventional label or group name. Custom groups can be ambiguous. The dashboard cannot reliably identify the physical host, cloud provider, idle capacity or utilization. It never fetches logs.
 
-Polling waits at least 30 seconds after each collection, increasing to four seconds per active run up to 240 seconds. Up to 60 runs are sampled, prioritizing running workflows, with up to 1,000 jobs per run. Short jobs can be missed. Partial results are flagged. A failed refresh preserves the last snapshot and marks it stale. Quitting may wait for outstanding requests.
+Polling waits at least 30 seconds after each collection, increasing to four seconds per active run up to 240 seconds. Up to 60 runs are sampled, prioritizing running workflows, with up to 1,000 jobs per run. Short jobs can be missed. Partial results are flagged. A failed refresh preserves the last snapshot and marks it stale. Quitting cancels outstanding dashboard requests.
 
 ## Development
 

@@ -7,7 +7,7 @@ from .models import Job, Snapshot
 SERIES = (
     ("Running", "", "#35e3dc"),
     ("Queued", "", "#c79aff"),
-    ("Oldest Q", "m", "#ff9167"),
+    ("Oldest", "", "#ff9167"),
 )
 
 
@@ -29,24 +29,55 @@ def sample(snapshot):
     return (running, queued, None if age is None else age / 60), bool(snapshot.notes)
 
 
+def duration(seconds):
+    if seconds is None:
+        return "—"
+    minutes, sec = divmod(int(seconds), 60)
+    return (
+        f"{minutes // 60}:{minutes % 60:02}:{sec:02}"
+        if minutes >= 60
+        else f"{minutes}:{sec:02}"
+    )
+
+
+def metric_value(index, value):
+    if value is None:
+        return "—"
+    return duration(round(value * 60)) if index == 2 else str(value)
+
+
 class History:
-    """Only poll results are observations. Empty five-second slots are gaps."""
+    """Keep actual observations, including failed attempts."""
 
     def __init__(self):
         self.points = deque(maxlen=720)
-        self.tick = None
 
     def add(self, stamp, snapshot):
-        tick = int(stamp // 5)
         point = sample(snapshot) if snapshot else ((None, None, None), True)
-        if self.tick == tick:
-            self.points[-1] = point
-        else:
-            if self.tick is not None:
-                for _ in range(min(720, tick - self.tick - 1)):
-                    self.points.append(((None, None, None), False))
-            self.points.append(point)
-        self.tick = tick
+        self.points.append((stamp, point))
+
+
+def window(history, span):
+    """Resample both renderers on the same elapsed-time scale, anchored at the latest poll."""
+    from statistics import median
+
+    records = list(history)
+    intervals = [b[0] - a[0] for a, b in zip(records, records[1:]) if b[0] > a[0]]
+    cadence = max(1, round(median(intervals[-9:]))) if intervals else 30
+    end = records[-1][0]
+    slots = {}
+    for stamp, point in reversed(records):
+        age = round((end - stamp) / cadence)
+        if 0 <= age < span:
+            slots.setdefault(age, point)
+    gap = ((None, None, None), False)
+    return [slots.get(i, gap) for i in range(max(slots), -1, -1)], cadence
+
+
+def axis_label(age, cadence):
+    if not age:
+        return "last"
+    return "−" + duration(age * cadence)
 
 
 def demo(tick):

@@ -13,8 +13,9 @@ from rich.console import Console
 from rich.live import Live
 
 from .dashboard import View, render
-from .github import collect, discover_repo
+from .github import collect, discover_repo, request_session
 from .graphics import Graphics, Image, font, supports_kitty
+from .keys import read_key
 from .metrics import History, demo
 from .models import Snapshot
 from .picker import choose_repo
@@ -97,6 +98,7 @@ def main():
         tty.setcbreak(sys.stdin)
         with (
             ThreadPoolExecutor(1) as pool,
+            request_session(),
             Live(
                 console=console, screen=True, auto_refresh=False, redirect_stdout=False
             ) as live,
@@ -125,8 +127,7 @@ def main():
                         if error
                         else max(30, 4 * min(snap.runs, 60))
                     )
-                if not history.points:
-                    history.add(time.time(), None)
+
                 frame = (console.size, repr(view), snap.stamp, error, int(time.time()))
                 if frame != previous:
                     panel = render(a, view, snap, history.points, *console.size, error)
@@ -135,17 +136,14 @@ def main():
                         graphics.show()
                     previous = frame
                 if select.select([sys.stdin], [], [], 0.2)[0]:
-                    raw = os.read(0, 128)
-                    if not raw:
+                    key = read_key()
+                    if key is None:
                         break
-                    for key in re.findall(
-                        r"\x1b\[[AB]|.", raw.decode(errors="ignore"), re.S
-                    ):
-                        action = view.handle(key, snap, console.height)
-                        if action == "q":
-                            return
-                        if action == "r":
-                            due = 0
+                    action = view.handle(key, snap, console.height)
+                    if action == "q":
+                        return
+                    if action == "r":
+                        due = 0
     finally:
         if graphics:
             graphics.clear()
