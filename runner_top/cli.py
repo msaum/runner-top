@@ -165,8 +165,9 @@ def monitor(p, a, console):
                             else pool.submit(collect, a, force)
                         )
                         refresh = "Refreshing fresh…" if force else "Refreshing…"
-                        force = False
                     if future and future.done():
+                        # An interrupted manual poll stays fresh if the picker is cancelled.
+                        force = False
                         refresh = ""
                         cooldown = 0
                         try:

@@ -91,9 +91,12 @@ class ReleaseTests(unittest.TestCase):
                 )
             )
 
+        self.forced = []
+
         def poll(fn, a, force):
+            self.forced.append(force)
             task = MagicMock()
-            task.done.return_value = not pending
+            task.done.return_value = not pending and not force
             task.result.return_value = demo(0)
             a.job_cache = {"repo": a.repo}
             return task
@@ -131,3 +134,7 @@ class ReleaseTests(unittest.TestCase):
     def test_switch_discards_pending_poll(self):
         frames = self.simulate(["R", "q"], ["two/project"], pending=True)
         self.assertEqual(frames[-1][:5], ("two/project", "two/project", "", 0, 0))
+
+    def test_cancel_retries_interrupted_manual_refresh_without_cache(self):
+        self.simulate(["r", "R", "q"], [""])
+        self.assertEqual(self.forced, [False, True, True])
