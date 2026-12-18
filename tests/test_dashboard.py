@@ -124,7 +124,7 @@ class DashboardTests(unittest.TestCase):
     def test_open_selected(self, browser):
         snap = demo(0)
         job = snap.jobs[0]
-        view = View(selected=job.id)
+        view = View(repo="example/project", selected=job.id)
         job.url = "https://example.org/"
         view.handle("o", snap)
         browser.assert_not_called()
@@ -221,7 +221,7 @@ class DashboardTests(unittest.TestCase):
             snap.done[-1]["html_url"] = (
                 "https://github.com/example/project/actions/runs/1"
             )
-            view = View()
+            view = View(repo="example/project")
             for key in "xo":
                 view.handle(key, snap)
             browser.assert_called_once_with(snap.done[-1]["html_url"])
@@ -399,7 +399,7 @@ class DashboardTests(unittest.TestCase):
             for i in (2, 1)
         ]
         snap = Snapshot(done=runs)
-        view = View()
+        view = View(repo="example/project")
         view.handle("x", snap)
         view.handle("j", snap)
         runs.insert(0, dict(id=3, conclusion="failure"))

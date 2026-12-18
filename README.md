@@ -27,6 +27,8 @@ Run `git pull --ff-only` and then `./install.sh` in the checkout to update the i
 
 ## Connect GitHub
 
+See the [security policy](SECURITY.md) for access guidance and how to report a vulnerability.
+
 Install the [GitHub CLI](https://cli.github.com/) for live monitoring. If you are already signed in, skip the login command.
 
 ```sh

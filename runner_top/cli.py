@@ -82,7 +82,7 @@ def main():
                 p.error(f"Cannot load graphics ({exc}). {hint}.")
     a.graphics = graphics
     history = History(5 if a.demo else 30)
-    view = View()
+    view = View(repo=a.repo)
     snap = Snapshot(stamp=0)
     error = "Loading GitHub Actions…"
     start = time.time()

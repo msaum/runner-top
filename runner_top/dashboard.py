@@ -10,14 +10,11 @@ from rich.console import Group
 from rich.panel import Panel
 from rich.text import Text
 
+from .display import clean
 from .graphics import graphs
 from .hosting import hosting
 from .metrics import SERIES, duration
 from .models import Job
-
-
-def clean(s):
-    return "".join(c if c.isprintable() else " " for c in str(s))
 
 
 def cell(value, width, style=""):
@@ -75,6 +72,7 @@ class View:
     failure_index: int = 0
     failure_id: int | None = None
     inspected_run: dict | None = None
+    repo: str = ""
 
     def failure_position(self, runs, delta=0):
         if not runs:
@@ -248,9 +246,14 @@ class View:
                 url = jobs[pos].url
             else:
                 return
-            if re.fullmatch(
-                r"https://github\.com/[\w.-]+/[\w.-]+/actions/runs/\d+(?:/job/\d+)?",
-                url,
+            if (
+                self.repo
+                and isinstance(url, str)
+                and re.fullmatch(
+                    rf"https://github\.com/{re.escape(self.repo)}/actions/runs/[0-9]+(?:/job/[0-9]+)?",
+                    url,
+                    re.ASCII | re.IGNORECASE,
+                )
             ):
                 if not webbrowser.open(url):
                     self.message = "No browser available"
@@ -282,7 +285,7 @@ def details(j, stamp):
         label = "running" if status == "in_progress" else status
         lines.append(
             Text(
-                f"{label:14}",
+                f"{clean(label):14}",
                 {"failure": "red", "success": "green", "in_progress": RUN}.get(
                     status, "dim"
                 ),

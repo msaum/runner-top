@@ -8,11 +8,13 @@ from dataclasses import dataclass, field
 from queue import Empty, SimpleQueue
 from threading import Thread
 
+from rich.cells import cell_len
 from rich.console import Group
 from rich.live import Live
 from rich.panel import Panel
 from rich.text import Text
 
+from .display import clean
 from .github import RequestGroup, repo_page, request_session
 from .keys import read_key
 
@@ -67,8 +69,9 @@ class Picker:
             Text(status, "dim"),
         ]
         for i, name in enumerate(names[start : start + count], start):
-            date = self.repos[name]
-            suffix = f"  pushed {date}" if date and width >= len(name) + 27 else ""
+            date = clean(self.repos[name])
+            name = clean(name)
+            suffix = f"  pushed {date}" if date and width >= cell_len(name) + 27 else ""
             chosen = i == self.index
             lines.append(
                 Text(
@@ -77,7 +80,7 @@ class Picker:
                 )
             )
         if warning:
-            lines.append(Text(warning, "yellow"))
+            lines.append(Text(clean(warning), "yellow"))
         elif not names and not loading:
             lines.append(
                 Text("No matches. Backspace to edit or Ctrl-U to clear.", "yellow")

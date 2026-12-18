@@ -22,7 +22,7 @@ class FailureTests(unittest.TestCase):
             )
             for i, outcome in enumerate(("failure", "timed_out", "startup_failure"))
         ]
-        self.view = View()
+        self.view = View(repo="example/repo")
         self.view.handle("x", self.snap)
 
     def screen(self, width=50, height=16):

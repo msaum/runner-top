@@ -56,7 +56,7 @@ class GitHubCooldown(RuntimeError):
 
 def parse_response(stdout, stderr, code):
     headers, _, body = stdout.replace("\r\n", "\n").partition("\n\n")
-    match = re.match(r"HTTP/[^ ]+ (\d+)", headers)
+    match = re.match(r"HTTP/[^ ]+ ([1-5][0-9]{2})\b", headers)
     if match and match[1] in ("403", "429"):
         fields = Parser().parsestr(headers.partition("\n")[2])
         retry = fields.get("Retry-After", "").strip()
@@ -77,7 +77,20 @@ def parse_response(stdout, stderr, code):
             delay = max(1, int(reset) - int(time.time()))
         raise GitHubCooldown(match[1], delay)
     if code:
-        raise RuntimeError((stderr.strip() or "command failed").splitlines()[-1][:180])
+        # gh diagnostics can include credentials, headers or private URLs.
+        # Keep only a numeric status and locally defined recovery guidance.
+        status_match = match or re.search(r"\bHTTP ([1-5][0-9]{2})\b", stderr)
+        status = status_match[1] if status_match else ""
+        reason = {
+            "401": "Authentication failed. Check gh auth status.",
+            "403": "GitHub access denied",
+            "404": "Not found. Check the repository and access permissions.",
+        }.get(status, "GitHub request failed")
+        if "rate limit" in stderr.lower():
+            reason = "GitHub rate limit reached"
+        elif not status:
+            reason = "GitHub request failed. Check connectivity and gh auth status."
+        raise RuntimeError(f"HTTP {status}: {reason}" if status else reason)
     return body if match else stdout
 
 
