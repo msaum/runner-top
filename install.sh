@@ -42,8 +42,21 @@ if [ -z "$uv" ]; then
         else
             set -- --silent --show-error
         fi
-        curl -fL "$@" https://astral.sh/uv/install.sh -o "$tmp/uv.sh"
+        curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fL --max-time 120 \
+            "$@" https://astral.sh/uv/install.sh -o "$tmp/uv.sh" || {
+            status=$?
+            echo 'Could not download the uv installer from Astral.' >&2
+            exit "$status"
+        }
+        if [ ! -s "$tmp/uv.sh" ]; then
+            echo 'The downloaded uv installer was empty.' >&2
+            exit 1
+        fi
         UV_INSTALL_DIR="$HOME/.local/bin" UV_NO_MODIFY_PATH=1 sh "$tmp/uv.sh"
+        if [ ! -f "$uv" ] || [ ! -x "$uv" ]; then
+            printf 'The uv installer did not create an executable at %s.\n' "$uv" >&2
+            exit 1
+        fi
     fi
 fi
 
@@ -57,7 +70,11 @@ fi
 echo '[2/3] Installing runner-top and its dependencies. The first download may take a few minutes.'
 "$uv" "$@" '.[graphics]'
 echo '[3/3] Checking the installed runner-top command...'
-"$target" --help >/dev/null
+"$target" --help >/dev/null || {
+    status=$?
+    printf 'Verification failed for %s --help (exit %s).\n' "$target" "$status" >&2
+    exit "$status"
+}
 printf 'Installed %s\n' "$target"
 
 found=$(command -v runner-top || true)
@@ -74,7 +91,19 @@ if [ -z "$found" ] || ! [ "$found" -ef "$target" ]; then
         *)
             case "$shell" in
                 zsh) rc=${ZDOTDIR:-$HOME}/.zshrc ;;
-                bash) rc=$HOME/.bashrc ;;
+                bash)
+                    rc=$HOME/.bashrc
+                    if [ "$(uname -s)" = Darwin ]; then
+                        rc=$HOME/.bash_profile
+                        # Preserve the login file Bash already reads.
+                        for file in .bash_profile .bash_login .profile; do
+                            if [ -r "$HOME/$file" ]; then
+                                rc=$HOME/$file
+                                break
+                            fi
+                        done
+                    fi
+                    ;;
                 sh|dash|ksh) rc=$HOME/.profile ;;
                 *) rc='your shell startup file' ;;
             esac

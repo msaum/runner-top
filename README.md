@@ -1,41 +1,52 @@
 # runner-top
 
-Watch GitHub Actions jobs for one repository. Live monitoring requires the GitHub CLI. Pixel charts also need DejaVu Sans Mono.
+Watch running and queued GitHub Actions jobs for one repository. Try the offline demo before connecting GitHub.
+
+## Installation
+
+From the root of a Linux or macOS checkout, run the following commands for a first install in the default location. The `--install-uv` flag allows the script to download and run [Astral’s standalone installer](https://docs.astral.sh/uv/getting-started/installation/) with curl if uv is missing. If you manage uv yourself, use `./install.sh` instead.
+
+```sh
+./install.sh --install-uv
+~/.local/bin/runner-top --demo
+```
+
+Press `q` to quit. The demo uses synthetic data and needs no GitHub credentials. The installer runs without sudo and leaves your shell configuration alone.
+
+### What to expect
+
+1. **Check for uv.** If you see “everything’s installed!” here, uv is ready. Keep the terminal open for the next two steps.
+2. **Install runner-top.** [uv](https://docs.astral.sh/uv/concepts/tools/) sets up an isolated environment with Python 3.10 or newer, Rich and Pillow. The first download can take several minutes. Interactive terminals show uv’s progress.
+3. **Verify the command.** The installer runs `--help` and prints the installed path on success. If you use a custom uv tool directory, use the printed path for the demo.
+
+The default command directory is [`~/.local/bin`](https://specifications.freedesktop.org/basedir/latest/). If `runner-top` is missing from your PATH or another copy comes first, follow the printed instructions for your shell. The installer checks the calling shell and falls back to `$SHELL`. It replaces a legacy symlink to this checkout’s launcher.
+
+### Update or uninstall
+
+Run `git pull --ff-only` and then `./install.sh` in the checkout to update the installed copy. It runs independently of the checkout. To remove it, run `uv tool uninstall runner-top`.
+
+## Connect GitHub
+
+Install the [GitHub CLI](https://cli.github.com/) for live monitoring. If you are already signed in, skip the login command.
 
 ```sh
 gh auth login --hostname github.com
 gh auth status
 runner-top
-runner-top -R OWNER/REPO
 ```
 
 The dashboard uses the active GitHub CLI credentials through read-only `gh api` calls to github.com. For narrowly scoped access use a fine-grained token with Actions read permission on the selected repository via GH_TOKEN. No organization administration or cloud credentials are needed. The program does not save tokens.
 
 Run `runner-top` to choose a repository. Type any part of the owner or repository name to filter, use ↑/↓ to select and press Enter to monitor. Page Up, Page Down, Home and End move through the results. Ctrl-U clears the search and Esc cancels. Enter and Esc work even while more results are loading. The list loads progressively, most recently pushed first. It includes accessible repositories that are neither archived nor disabled, even if they have no workflows. Push dates describe repository activity, not current CI activity.
 
-Use `-R OWNER/REPO` to skip the picker. For `--once`, `--png` and noninteractive output without `-R`, the first repository with an enabled workflow is selected automatically. No selection is saved. Demo mode stays offline.
-
-## Installation
-
-From a Linux or macOS checkout, run the local installer. It uses [uv](https://docs.astral.sh/uv/concepts/tools/) to install the command and its graphics dependencies in an isolated environment. uv can download a compatible Python (3.10+) if needed.
-
-```sh
-./install.sh
-runner-top --demo
-```
-
-If uv is missing, install it with your package manager or run `./install.sh --install-uv`. This option downloads and runs [Astral’s standalone installer](https://docs.astral.sh/uv/getting-started/installation/) using curl. Neither option needs sudo or edits shell startup files.
-
-The command goes into uv’s executable directory, normally [`~/.local/bin`](https://specifications.freedesktop.org/basedir/latest/). The installer checks the calling shell, falling back to `$SHELL`, and prints PATH advice if the command is missing or shadowed. A previous symlink to this checkout’s launcher is replaced by the installed command.
-
-Rerun `./install.sh` after pulling changes. The installed copy runs independently of the checkout. Remove it with `uv tool uninstall runner-top`.
+Use `runner-top -R OWNER/REPO` to skip the picker. For `--once`, `--png` and noninteractive output without `-R`, the first repository with an enabled workflow is selected automatically. No selection is saved. Demo mode stays offline.
 
 ![Synthetic job history](preview.png)
 
 ## Usage
 
 * Run `runner-top --demo` for offline data, `--once` for a text snapshot, or `--png charts.png` to export charts.
-* Kitty graphics are detected automatically. Use `--kitty` to force graphics or `--text` for terminal charts.
+* Kitty graphics are detected automatically. Pixel charts require DejaVu Sans Mono. Use `--kitty` to force graphics or `--text` for terminal charts.
 
 | Key | Action |
 | --- | --- |
