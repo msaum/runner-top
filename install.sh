@@ -25,6 +25,8 @@ case "${parent#-}" in
 esac
 
 CDPATH='' cd -P "$(dirname "$0")"
+tmp=$(mktemp -d)
+trap 'rm -f "$tmp/uv.sh" "$tmp/demo.png"; rmdir "$tmp"' EXIT
 echo '[1/3] Checking for uv...'
 uv=$(command -v uv || true)
 if [ -z "$uv" ]; then
@@ -34,8 +36,6 @@ if [ -z "$uv" ]; then
             echo 'Install uv from https://docs.astral.sh/uv/getting-started/installation/ or rerun ./install.sh --install-uv.' >&2
             exit 1
         fi
-        tmp=$(mktemp -d)
-        trap 'rm -f "$tmp/uv.sh"; rmdir "$tmp"' EXIT
         echo 'Installing uv first. runner-top will install next.'
         if [ -t 2 ]; then
             set -- --progress-bar
@@ -69,12 +69,22 @@ if [ -L "$target" ] && [ "$(readlink "$target")" = "$PWD/runner-top" ]; then
 fi
 echo '[2/3] Installing runner-top and its dependencies. The first download may take a few minutes.'
 "$uv" "$@" '.[graphics]'
-echo '[3/3] Checking the installed runner-top command...'
+echo '[3/3] Checking the installed command and rendering an offline chart...'
 "$target" --help >/dev/null || {
     status=$?
     printf 'Verification failed for %s --help (exit %s).\n' "$target" "$status" >&2
     exit "$status"
 }
+preview=$tmp/demo.png
+"$target" --demo --png "$preview" >/dev/null || {
+    status=$?
+    printf 'Verification failed for %s --demo --png (exit %s).\n' "$target" "$status" >&2
+    exit "$status"
+}
+if [ ! -s "$preview" ]; then
+    echo 'Verification failed. The offline chart was missing or empty.' >&2
+    exit 1
+fi
 printf 'Installed %s\n' "$target"
 
 found=$(command -v runner-top || true)

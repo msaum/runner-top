@@ -150,8 +150,12 @@ def chart(history, cols, rows):
 
         d.rectangle((0, y + 4, 3, y + band - 4), fill=color)
         label_size = 14
+        peak_text = fmt(peak)
+        if i == 2 and cols < 60 and peak is not None and peak >= 60:
+            hours, minutes = divmod(int(peak), 60)
+            peak_text = f"{hours}h{minutes:02}m"
         if band < 62 and peak is not None:
-            suffix = "↑" + fmt(peak)
+            suffix = "↑" + peak_text
             if margin < 120:
                 label = ("Run", "Q", "Age")[i]
             label_size = next(
@@ -188,7 +192,8 @@ def chart(history, cols, rows):
                 anchor="rt",
             )
         if band >= 62:
-            d.text((12, base - 8), "peak " + fmt(peak), font=font(13), fill=muted)
+            prefix = "↑" if cols < 60 else "peak "
+            d.text((12, base - 8), prefix + peak_text, font=font(13), fill=muted)
         for j in range(3):
             gy = top + (base - top) * j // 2
             d.line((margin, gy, right, gy), fill="#192f44")

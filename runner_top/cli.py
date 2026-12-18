@@ -37,6 +37,8 @@ def main():
     )
     mode.add_argument("--png", help="save chart snapshot and exit")
     a = p.parse_args()
+    if a.png == "":
+        p.error("--png requires a non-empty file path")
     if a.png:
         a.once = True
     console = Console()
@@ -72,9 +74,12 @@ def main():
             graphics = Graphics()
         except (ImportError, OSError) as exc:
             if a.png or a.kitty:
-                p.error(
-                    f"Cannot load graphics ({exc}). Rerun ./install.sh or use --text."
+                hint = (
+                    "Rerun ./install.sh"
+                    if a.png
+                    else "Rerun ./install.sh or use --text"
                 )
+                p.error(f"Cannot load graphics ({exc}). {hint}.")
     a.graphics = graphics
     history = History(5 if a.demo else 30)
     view = View()
@@ -87,10 +92,10 @@ def main():
     if a.once:
         try:
             snap = demo(0) if a.demo else collect(a)
+            history.add(snap.stamp, snap)
+            console.print(render(a, view, snap, history.points, console.width, 100000))
         except Exception as exc:
-            p.error(str(exc))
-        history.add(snap.stamp, snap)
-        console.print(render(a, view, snap, history.points, console.width, 100000))
+            p.exit(2, f"{p.prog}: error: {exc}\n")
         return
     old = termios.tcgetattr(sys.stdin)
     due = 0

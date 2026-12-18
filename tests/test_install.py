@@ -29,7 +29,15 @@ case "$2" in
 esac
 """,
         )
-        self.script("tool bin/runner-top", 'test "$1" = --help')
+        self.script(
+            "tool bin/runner-top",
+            """
+if [ "$1" = --help ]; then exit 0; fi
+[ "$1" = --demo ] && [ "$2" = --png ] || exit 2
+echo "$3" > "$HOME/preview-path"
+echo png > "$3"
+""",
+        )
 
     def script(self, name, body):
         path = self.home / name
@@ -52,6 +60,9 @@ esac
     def test_install_shows_progress_before_success(self):
         output = self.install("zsh")
         args = (self.home / "args").read_text().split()
+        self.assertFalse(
+            Path((self.home / "preview-path").read_text().strip()).exists()
+        )
         self.assertNotIn("--quiet", args)
         self.assertNotIn("-q", args)
         self.assertLess(output.index("[1/3]"), output.index("[2/3]"))
@@ -71,6 +82,24 @@ esac
         self.assertIn("Verification failed", result.stderr)
         self.assertIn(str(self.bin / "runner-top"), result.stderr)
         self.assertNotIn("Installed ", result.stdout)
+
+    def test_graphics_verification_failure(self):
+        for action, status in [("exit 19", 19), (': > "$3"', 1), ("exit 0", 1)]:
+            with self.subTest(action=action):
+                self.script(
+                    "tool bin/runner-top",
+                    'if [ "$1" = --help ]; then exit 0; fi\n' + action,
+                )
+                result = subprocess.run(
+                    [ROOT / "install.sh"],
+                    cwd=self.home,
+                    env=self.env,
+                    text=True,
+                    capture_output=True,
+                )
+                self.assertEqual(result.returncode, status)
+                self.assertIn("Verification failed", result.stderr)
+                self.assertNotIn("Installed ", result.stdout)
 
     def test_uv_bootstrap_failures(self):
         (self.home / "uv").unlink()

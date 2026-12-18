@@ -17,7 +17,7 @@ Press `q` to quit. The demo uses synthetic data and needs no GitHub credentials.
 
 1. **Check for uv.** If you see “everything’s installed!” here, uv is ready. Keep the terminal open for the next two steps.
 2. **Install runner-top.** [uv](https://docs.astral.sh/uv/concepts/tools/) sets up an isolated environment with Python 3.10 or newer, Rich and Pillow. The first download can take several minutes. Interactive terminals show uv’s progress.
-3. **Verify the command.** The installer runs `--help` and prints the installed path on success. If you use a custom uv tool directory, use the printed path for the demo.
+3. **Verify the command.** The installer runs `--help` and renders a temporary PNG with the bundled font. It deletes the preview and prints the installed path on success. This check needs no GitHub access. If you use a custom uv tool directory, use the printed path for the demo.
 
 The default command directory is [`~/.local/bin`](https://specifications.freedesktop.org/basedir/latest/). If `runner-top` is missing from your PATH or another copy comes first, follow the printed instructions for your shell. The installer checks the calling shell and falls back to `$SHELL`. It replaces a legacy symlink to this checkout’s launcher.
 
