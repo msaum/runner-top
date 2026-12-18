@@ -1,6 +1,6 @@
 # runner-top
 
-Watch GitHub Actions jobs for one repository. Requires Python 3.10+, Rich and the GitHub CLI. Optional pixel charts require Pillow 9.1+ and DejaVu Sans Mono.
+Watch GitHub Actions jobs for one repository. Live monitoring requires the GitHub CLI. Pixel charts also need DejaVu Sans Mono.
 
 ```sh
 gh auth login --hostname github.com
@@ -17,15 +17,18 @@ Use `-R OWNER/REPO` to skip the picker. For `--once`, `--png` and noninteractive
 
 ## Installation
 
-From the checkout, install dependencies and link the command from a directory on your PATH.
+From a Linux or macOS checkout, run the local installer. It uses [uv](https://docs.astral.sh/uv/concepts/tools/) to install the command and its graphics dependencies in an isolated environment. uv can download a compatible Python (3.10+) if needed.
 
 ```sh
-python3 -m venv .venv
-.venv/bin/python -m pip install -r requirements.txt
-mkdir -p ~/.local/bin
-ln -s "$PWD/runner-top" ~/.local/bin/runner-top
+./install.sh
 runner-top --demo
 ```
+
+If uv is missing, install it with your package manager or run `./install.sh --install-uv`. This option downloads and runs [Astral’s standalone installer](https://docs.astral.sh/uv/getting-started/installation/) using curl. Neither option needs sudo or edits shell startup files.
+
+The command goes into uv’s executable directory, normally [`~/.local/bin`](https://specifications.freedesktop.org/basedir/latest/). The installer checks the calling shell, falling back to `$SHELL`, and prints PATH advice if the command is missing or shadowed. A previous symlink to this checkout’s launcher is replaced by the installed command.
+
+Rerun `./install.sh` after pulling changes. The installed copy runs independently of the checkout. Remove it with `uv tool uninstall runner-top`.
 
 ![Synthetic job history](preview.png)
 
