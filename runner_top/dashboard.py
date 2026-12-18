@@ -663,7 +663,7 @@ def render(a, v, snap, history, width, height, error="", refresh=""):
     if cell_len(footer) + 22 <= w:
         footer = "↑↓ select  ↵ details  " + footer
     if cell_len(footer) > w:
-        footer = ("" if a.demo else "R repo  ") + "r refresh  ? help  q quit"
+        footer = ("" if a.demo else "R repo  ") + f"r refresh  {hint}  q quit"
     if v.help:
         lines = []
         if not a.demo:

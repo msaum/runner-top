@@ -53,6 +53,20 @@ class ReleaseTests(unittest.TestCase):
             for label in labels:
                 self.assertIn(label, cap.get())
 
+    def test_narrow_footer_keeps_warning_count(self):
+        args = SimpleNamespace(
+            repo="sample/app",
+            demo=False,
+            graphics=None,
+            png=None,
+            once=False,
+            warn_after=1,
+        )
+        console = Console(width=48, height=18)
+        with console.capture() as cap:
+            console.print(render(args, View(), demo(0), [], 48, 18))
+        self.assertIn("? warnings (2)", cap.get())
+
     def test_uppercase_switch_only_outside_filter(self):
         view = View()
         snap = demo(0)
