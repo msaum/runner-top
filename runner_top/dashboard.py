@@ -10,7 +10,7 @@ from rich.console import Group
 from rich.panel import Panel
 from rich.text import Text
 
-from .display import clean
+from .display import clean, middle_ellipsis
 from .graphics import graphs
 from .hosting import hosting
 from .metrics import SERIES, duration
@@ -418,12 +418,10 @@ def job_title(job, width, show_workflow):
     if cell_len(title) <= width:
         return title
     # Keep a short workflow and the distinguishing end of matrix job names.
-    prefix = width // 3
     if show_workflow and cell_len(name) + 4 < width:
         prefix = width - cell_len(name) - 4
         return set_cell_size(workflow, prefix) + "… / " + name
-    suffix = width - prefix - 1
-    return set_cell_size(title, prefix) + "…" + set_cell_size(title[::-1], suffix)[::-1]
+    return middle_ellipsis(title, width)
 
 
 def table(v, groups, selected, snap, w, once):

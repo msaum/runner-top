@@ -14,7 +14,7 @@ from rich.live import Live
 from rich.panel import Panel
 from rich.text import Text
 
-from .display import clean
+from .display import clean, middle_ellipsis
 from .github import RequestGroup, repo_page, request_session
 from .keys import read_key
 
@@ -25,13 +25,35 @@ class Picker:
     query: str = ""
     index: int = 0
 
+    _folded: dict[str, str] = field(default_factory=dict, init=False, repr=False)
+    _match_key: tuple[str, int] | None = field(default=None, init=False, repr=False)
+    _matches: list[str] = field(default_factory=list, init=False, repr=False)
+
     def matches(self):
-        words = self.query.lower().split()
-        return [name for name in self.repos if all(w in name.lower() for w in words)]
+        # Pagination only appends names or updates dates. Moving the cursor
+        # and redrawing the panel can reuse the current filtered list.
+        key = (self.query, len(self.repos))
+        if self._match_key != key:
+            words = self.query.casefold().split()
+            self._matches = []
+            for name in self.repos:
+                if words:
+                    if name not in self._folded:
+                        self._folded[name] = name.casefold()
+                    folded = self._folded[name]
+                    if not all(word in folded for word in words):
+                        continue
+                self._matches.append(name)
+            self._match_key = key
+        return self._matches
 
     def key(self, key, height=24):
-        if key in ("\x1b", "\x04"):
+        if not key:
+            return None
+        if key == "\x04" or (key == "\x1b" and not self.query):
             return ""
+        if key == "\x1b":
+            key = "\x15"
         if key in ("\r", "\n"):
             names = self.matches()
             return names[self.index] if names else None
@@ -61,17 +83,21 @@ class Picker:
         names = self.matches()
         count = max(1, height - 7)
         start = max(0, min(self.index - count // 2, len(names) - count))
-        status = f"{self.index + 1 if names else 0}/{len(names)} matches" + (
-            "  •  loading…" if loading else ""
-        )
+        position = f"{self.index + 1 if names else 0}/{len(names)}"
+        progress = " • partial" if warning else " • loading…" if loading else ""
+        status = f"{position} matches • {len(self.repos)} loaded{progress}"
+        if cell_len(status) > width - 4:
+            status = f"{position} • {len(self.repos)} loaded{progress}"
         lines = [
-            Text("Search  ", "bold cyan") + Text(self.query + "▏"),
+            Text("Search  ", "bold cyan")
+            + Text(middle_ellipsis(self.query, width - 13) + "▏"),
             Text(status, "dim"),
         ]
         for i, name in enumerate(names[start : start + count], start):
             date = clean(self.repos[name])
             name = clean(name)
             suffix = f"  pushed {date}" if date and width >= cell_len(name) + 27 else ""
+            name = middle_ellipsis(name, width - 6)
             chosen = i == self.index
             lines.append(
                 Text(
@@ -81,17 +107,23 @@ class Picker:
             )
         if warning:
             lines.append(Text(clean(warning), "yellow"))
-        elif not names and not loading:
+        elif not names and loading:
+            lines.append(Text("Loading repositories…", "cyan"))
+        elif not names:
             lines.append(
                 Text("No matches. Backspace to edit or Ctrl-U to clear.", "yellow")
             )
         for line in lines:
             line.no_wrap = True
             line.overflow = "ellipsis"
+        escape = "Esc clear" if self.query else "Esc cancel"
+        footer = f"↑↓ select   PgUp/PgDn   Enter monitor   {escape}"
+        if width < cell_len(footer) + 6:
+            footer = f"↑↓ select  Enter open  {escape}"
         return Panel(
             Group(*lines),
             title="RUNNER TOP  /  Choose a repository",
-            subtitle="↑↓ select   PgUp/PgDn   Enter monitor   Esc cancel",
+            subtitle=footer,
             border_style="cyan",
         )
 
