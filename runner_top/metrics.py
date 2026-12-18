@@ -135,6 +135,13 @@ def demo(tick):
             )
         )
     done = [dict(conclusion="success")] * 9 + [
-        dict(conclusion="failure", name="Web", run_number=42, head_branch="main")
+        dict(
+            conclusion="failure",
+            name="Web",
+            run_number=42,
+            head_branch="main",
+            display_title="Update browser tests",
+            updated_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - 724)),
+        )
     ]
     return Snapshot(jobs, done, len(jobs), len(jobs), stamp=now)

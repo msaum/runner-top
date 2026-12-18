@@ -3,6 +3,7 @@ import time
 import webbrowser
 from collections import Counter, defaultdict
 from dataclasses import dataclass
+from datetime import datetime
 
 from rich.console import Group
 from rich.panel import Panel
@@ -71,6 +72,23 @@ class View:
     saved: Job | None = None
     saved_at: float = 0
     failure_index: int = 0
+    failure_id: int | None = None
+
+    def failure_position(self, runs, delta=0):
+        if not runs:
+            self.failure_index = 0
+            return 0
+        index = next(
+            (
+                i
+                for i, run in enumerate(runs)
+                if self.failure_id is not None and run.get("id") == self.failure_id
+            ),
+            self.failure_index,
+        )
+        self.failure_index = max(0, min(len(runs) - 1, index + delta))
+        self.failure_id = runs[self.failure_index].get("id")
+        return self.failure_index
 
     def rows(self, snap):
         groups = defaultdict(list)
@@ -147,6 +165,7 @@ class View:
             self.recent = not self.recent
             self.help = False
             self.failure_index = 0
+            self.failure_id = None
         elif key in ("k", "j", "\x1b[A", "\x1b[B", "\x1b[5~", "\x1b[6~"):
             delta = 1 if key in ("j", "\x1b[B", "\x1b[6~") else -1
             if key.endswith("~"):
@@ -154,9 +173,7 @@ class View:
             if self.help:
                 self.scroll = max(0, self.scroll + delta)
             elif self.recent:
-                self.failure_index = max(
-                    0, min(len(failures(snap)) - 1, self.failure_index + delta)
-                )
+                self.failure_position(failures(snap), delta)
             elif self.details:
                 self.scroll = max(0, self.scroll + delta)
             elif jobs:
@@ -173,6 +190,8 @@ class View:
                 self.saved_at = snap.stamp
                 self.selected = self.saved.id
             self.scroll = 0
+        elif key in ("g", "s", "c") and (self.help or self.details or self.recent):
+            return
         elif key == "g":
             self.group = (self.group + 1) % 3
         elif key == "s":
@@ -191,6 +210,7 @@ class View:
         elif key == "o" and not self.help:
             if self.recent:
                 failed = failures(snap)
+                self.failure_position(failed)
                 url = (
                     failed[self.failure_index].get("html_url", "")
                     if self.failure_index < len(failed)
@@ -320,6 +340,35 @@ def summary(snap, error, w):
     return lines
 
 
+def group_header(group, items, stamp, width):
+    states = Counter(job.state for job in items)
+    ages = [job.age(stamp) for job in items if job.state == "queued"]
+    wait = duration(max(ages)) if ages and None not in ages else "—"
+    queued, running = states["queued"], states["in_progress"]
+    compact = width < 66
+    stats = Text()
+    stats.append(f"{queued:>3} Q" if compact else f"{queued:>3} queued", QUEUE)
+    stats.append(" · ", "dim")
+    stats.append(f"oldest {wait:>8}", AGE if ages else "dim")
+    stats.append(" · ", "dim")
+    stats.append(f"{running:>3} run" if compact else f"{running:>3} running", RUN)
+    if width < 44:
+        stats = Text(f" {queued}Q {wait} {running}R")
+    extra = " ".join(
+        f"{n} {key}"
+        for key, n in sorted(states.items())
+        if key not in ("queued", "in_progress")
+    )
+    room = width - stats.cell_len
+    if extra and room > len(extra) + 9:
+        return (
+            cell(group, room - len(extra) - 2, "bold")
+            + Text(" " + extra + " ", "dim")
+            + stats
+        )
+    return cell(group, room, "bold") + stats
+
+
 def table(v, groups, selected, snap, w, once):
     lines = []
     focus = 0
@@ -345,12 +394,8 @@ def table(v, groups, selected, snap, w, once):
 
     header = Text("  ") + row("STATE", "AGE", "WORKFLOW / JOB", "REF", "RUNNER")
     for group, items in groups:
-        states = Counter(j.state for j in items)
-        labels = "  ".join(
-            f"{n} {s.replace('in_progress', 'running')}" for s, n in states.items()
-        )
         headings.append(len(lines))
-        lines.append(Text(clean(group), "bold") + Text("   " + labels, "dim"))
+        lines.append(group_header(group, items, snap.stamp, w))
         for j in items:
             chosen = j == selected and not once
             if chosen:
@@ -371,9 +416,69 @@ def table(v, groups, selected, snap, w, once):
     return header, lines, focus, headings
 
 
+def failure_table(runs, stamp, width, focus=None):
+    """Use the completed-run payload; age is relative to the poll."""
+    outcome_width = max(9, max((len(r["conclusion"]) for r in runs), default=0))
+    number_width = max(
+        4, max((len(str(r.get("run_number", "—"))) + 1 for r in runs), default=0)
+    )
+    age_width = 8
+    remaining = width - 2 - outcome_width - number_width - age_width - 5
+    flow_width = min(24, max(5, remaining // 3))
+    branch_width = min(18, max(4, remaining // 4))
+    title_width = max(1, remaining - flow_width - branch_width)
+
+    def row(outcome, age, number, name, branch, title):
+        return (
+            cell(outcome, outcome_width)
+            + Text(" " + age.rjust(age_width) + " ")
+            + cell(number, number_width)
+            + Text(" ")
+            + cell(name, flow_width)
+            + Text(" ")
+            + cell(branch, branch_width)
+            + Text(" ")
+            + cell(title, title_width)
+        )
+
+    header = Text("  ") + row("OUTCOME", "AGE", "RUN", "WORKFLOW", "BRANCH", "TITLE")
+    header.stylize("dim")
+    lines = []
+    for index, run in enumerate(runs):
+        try:
+            updated = datetime.fromisoformat(
+                run["updated_at"].replace("Z", "+00:00")
+            ).timestamp()
+            age = duration(max(0, int(stamp - updated)))
+        except (KeyError, AttributeError, ValueError):
+            age = "—"
+        line = Text("› " if focus == index else "  ") + row(
+            run["conclusion"],
+            age,
+            f"#{run.get('run_number', '—')}",
+            run.get("name") or "—",
+            run.get("head_branch") or "—",
+            run.get("display_title") or "—",
+        )
+        if index == focus:
+            line.stylize("bold reverse")
+        else:
+            line.stylize("red", 2, 2 + outcome_width)
+        lines.append(line)
+    return header, lines
+
+
 def render(a, v, snap, history, width, height, error=""):
     w = max(12, width - 4)
     pinned = summary(snap, error, w)
+    if not (v.details or v.recent or v.help or a.once):
+        modes = f"g {GROUPS[v.group]}  s {SORTS[v.sort]}"
+        if len(pinned) > 1 and pinned[1].cell_len + len(modes) + 2 <= w:
+            pinned[1].append("  " + modes, "cyan")
+        elif pinned[0].cell_len + len(modes) + 2 <= w:
+            pinned[0].append("  " + modes, "cyan")
+        else:
+            pinned.append(Text(modes, "cyan"))
     groups = v.rows(snap)
     jobs = [j for _, items in groups for j in items]
     pos = v.position(jobs)
@@ -448,17 +553,12 @@ def render(a, v, snap, history, width, height, error=""):
         footer = "↑↓ scroll  Esc back  q quit"
     elif v.recent:
         pinned.append(Text("Recent failed workflows", "red"))
-        v.failure_index = max(0, min(v.failure_index, len(failed) - 1))
-        focus = v.failure_index
-        lines = [
-            Text(
-                clean(
-                    f"{'›' if i == focus else ' '} #{r['run_number']}  {r['name']}  {r.get('head_branch') or ''}"
-                ),
-                "reverse" if i == focus else "",
-            )
-            for i, r in enumerate(failed)
-        ] or [Text("No recent failures" if snap.done else "No recent results")]
+        focus = v.failure_position(failed)
+        header, lines = failure_table(failed, snap.stamp, w, focus)
+        if lines:
+            pinned.append(header)
+        else:
+            lines = [Text("No recent failures" if snap.done else "No recent results")]
         footer = "↑↓ select  o open  Esc back  q quit"
     elif v.details and selected:
         lines = []
@@ -473,8 +573,6 @@ def render(a, v, snap, history, width, height, error=""):
         header, lines, focus, headings = table(v, groups, selected, snap, w, a.once)
         if jobs:
             pinned.append(header)
-            if w >= 86:
-                footer = f"g {GROUPS[v.group]}  s {SORTS[v.sort]}  " + footer
         else:
             lines = [
                 Text(
@@ -488,14 +586,8 @@ def render(a, v, snap, history, width, height, error=""):
             ]
         if failed and (a.once or not jobs):
             lines.append(Text("Recent failed workflows", "red"))
-            lines.extend(
-                Text(
-                    clean(
-                        f"  #{r['run_number']}  {r['name']}  {r.get('head_branch') or ''}"
-                    )
-                )
-                for r in failed[:5]
-            )
+            failure_header, failure_rows = failure_table(failed[:5], snap.stamp, w)
+            lines.extend([failure_header, *failure_rows])
     limit = max(1, height - 3 - len(pinned))
     if v.help or (v.details and not v.recent):
         v.scroll = min(v.scroll, max(0, len(lines) - limit))

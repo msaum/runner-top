@@ -168,16 +168,36 @@ def collect(a):
     notes = []
     jobs = {}
     with ThreadPoolExecutor(4) as workers:
-        lists = [
-            workers.submit(pages, root + "?status=" + s, "workflow_runs")
-            for s in ("in_progress", "queued", "waiting", "pending")
-        ]
+        lists = {
+            status: workers.submit(pages, root + "?status=" + status, "workflow_runs")
+            for status in ("in_progress", "queued", "waiting", "pending")
+        }
         recent = workers.submit(api, root + "?per_page=30&status=completed")
-        for task in lists:
-            runs, partial = task.result()
+        missing = []
+        for status, task in lists.items():
+            try:
+                runs, partial = task.result()
+            except (
+                RuntimeError,
+                OSError,
+                subprocess.TimeoutExpired,
+                ValueError,
+                KeyError,
+            ) as exc:
+                reason = (
+                    "timed out"
+                    if isinstance(exc, subprocess.TimeoutExpired)
+                    else str(exc)
+                )
+                missing.append(f"{status}: {reason}")
+                continue
             if partial:
-                notes.append("Incomplete run list")
+                notes.append(f"Incomplete {status} run list")
             active.update((r["id"], r) for r in runs)
+        if len(missing) == len(lists):
+            raise RuntimeError("All run lists unavailable • " + missing[0])
+        if missing:
+            notes.insert(0, "Missing " + " • ".join(missing))
         try:
             done = recent.result()["workflow_runs"]
         except Exception:

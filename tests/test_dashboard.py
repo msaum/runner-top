@@ -307,3 +307,103 @@ class DashboardTests(unittest.TestCase):
         line = graphs(h.points, 80, 1)[0].plain
         self.assertIn("Running 5", line)
         self.assertTrue(line.endswith("!"))
+
+    def test_queue_columns_stay_aligned_in_sticky_headers(self):
+        from runner_top.dashboard import table
+
+        snap = Snapshot(
+            [
+                Job(
+                    i,
+                    "queued" if i % 10 <= i // 10 else "in_progress",
+                    "Build",
+                    "Test",
+                    "main",
+                    labels=(str(i // 10) + "-very-long-label" * 4,),
+                    created=100 - i,
+                    start=10,
+                )
+                for i in range(100)
+            ],
+            stamp=200,
+        )
+        view = View(selected=7)
+        positions = set()
+        for sort in range(3):
+            view.sort = sort
+            _, lines, _, headings = table(
+                view, view.rows(snap), snap.jobs[7], snap, 76, False
+            )
+            self.assertEqual(len(headings), 10)
+            for index in headings:
+                line = lines[index].plain
+                self.assertEqual(len(line), 76)
+                positions.add(
+                    (line.index("queued"), line.index("oldest"), line.index("running"))
+                )
+        self.assertEqual(len(positions), 1)
+        console = Console(width=80, height=24)
+        a = SimpleNamespace(once=False, demo=True, repo="", graphics=None, png=None)
+        with console.capture() as cap:
+            console.print(render(a, view, snap, [], 80, 24))
+        self.assertIn("0-very-long-label", cap.get())
+        self.assertIn("oldest     1:40", cap.get())
+
+    def test_failed_run_columns(self):
+        from runner_top.dashboard import failure_table
+
+        r = dict(
+            conclusion="timed_out",
+            run_number=482,
+            name="Build",
+            head_branch="main",
+            display_title="Fix flaky test",
+            updated_at="1970-01-01T00:00:00Z",
+        )
+        for width in [76, 56]:
+            header, rows = failure_table([r], 724, width, 0)
+            self.assertEqual(rows[0].cell_len, width)
+            self.assertEqual(header.cell_len, width)
+            self.assertIn("timed_out", rows[0].plain)
+            self.assertIn("12:04", rows[0].plain)
+            if width == 76:
+                self.assertIn("Fix flaky test", rows[0].plain)
+            else:
+                self.assertTrue(rows[0].plain.endswith("…"))
+
+    def test_visible_modes_and_modal_shortcuts(self):
+        snap = demo(0)
+        view = View()
+        a = SimpleNamespace(once=False, demo=True, repo="", graphics=None, png=None)
+        console = Console(width=80, height=24)
+        for keys, labels in [("", "g target  s age"), ("gs", "g group  s state")]:
+            for key in keys:
+                view.handle(key, snap)
+            with console.capture() as cap:
+                console.print(render(a, view, snap, [], 80, 24))
+            self.assertIn(labels, cap.get())
+        for key in ["?", "x", "\r"]:
+            view.handle(key, snap)
+            for k in "gsc":
+                view.handle(k, snap)
+            self.assertEqual((view.group, view.sort, view.mode), (1, 1, "auto"))
+            view.handle("\x1b", snap)
+
+    def test_failure_selection_tracks_run_id(self):
+        runs = [
+            dict(
+                id=i,
+                conclusion="failure",
+                html_url=f"https://github.com/example/project/actions/runs/{i}",
+            )
+            for i in (2, 1)
+        ]
+        snap = Snapshot(done=runs)
+        view = View()
+        view.handle("x", snap)
+        view.handle("j", snap)
+        runs.insert(0, dict(id=3, conclusion="failure"))
+        with patch("runner_top.dashboard.webbrowser.open") as browser:
+            view.handle("o", snap)
+            browser.assert_called_once_with(runs[2]["html_url"])
+        self.assertEqual(view.failure_index, 2)

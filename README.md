@@ -57,9 +57,13 @@ The charts share a time axis ending at the latest poll. Each column covers a fix
 
 Automatic mode hides charts below 20 rows, uses compact charts below 30 rows and keeps larger charts near one third of the screen. Narrow screens prioritize workflow names. Press Enter for the runner and current step. If a job disappears during inspection, its last details stay available until you exit.
 
-The initial grouping uses requested labels. The selection follows the job ID across refreshes. If the job leaves the list, the cursor stays at the same position or the last available row. Open details to compare them with the assigned runner and group. A self-hosted label describes a request. A question mark indicates a hosting guess based on a conventional label or group name. Custom groups can be ambiguous. The dashboard cannot reliably identify the physical host, cloud provider, idle capacity or utilization. It never fetches logs.
+The initial grouping uses requested labels. Each group shows its own queued count, oldest queued job age and running count in aligned columns. In a narrow window, Q and run abbreviate queued and running. The counts in the group headers reflect the filter. Repository totals remain unfiltered.
 
-Polling waits at least 30 seconds after each collection, increasing to four seconds per active run up to 240 seconds. Up to 60 runs are sampled, prioritizing running workflows, with up to 1,000 jobs per run. Short jobs can be missed. Partial results are flagged. A failed refresh preserves the last snapshot and marks it stale. Quitting cancels outstanding dashboard requests.
+Press `x` to inspect failures by outcome, time since the last workflow update, run number, workflow, branch and title. Ages are relative to the latest snapshot. The selected failure follows the run ID when a new failure arrives. Press `o` to open it in GitHub or Esc to return. The list settings `g`, `s` and `c` are inactive in help, details and failures views.
+
+The selection follows the job ID across refreshes. If the job leaves the list, the cursor stays at the same position or the last available row. Open details to compare them with the assigned runner and group. A self-hosted label describes a request. A question mark indicates a hosting guess based on a conventional label or group name. Custom groups can be ambiguous. The dashboard cannot reliably identify the physical host, cloud provider, idle capacity or utilization. It never fetches logs.
+
+Polling waits at least 30 seconds after each collection, increasing to four seconds per active run up to 240 seconds. Up to 60 runs are sampled, prioritizing running workflows, with up to 1,000 jobs per run. Short jobs can be missed. When a status request fails, the dashboard flags the missing status and shows jobs from successful requests. If every status request fails, the dashboard preserves the last snapshot and marks it stale. Quitting cancels outstanding dashboard requests.
 
 ## Development
 
