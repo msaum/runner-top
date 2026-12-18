@@ -68,3 +68,7 @@ Polling waits at least 30 seconds after each collection, increasing to four seco
 ## Development
 
 Run `python3 -m unittest discover` for the offline tests. Use a synthetic preview for documentation with `runner-top --demo --png preview.png`.
+
+## License
+
+[BSD 3-Clause](LICENSE).
