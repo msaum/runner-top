@@ -5,13 +5,14 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import datetime
 
+from rich.cells import cell_len, set_cell_size
 from rich.console import Group
 from rich.panel import Panel
 from rich.text import Text
 
 from .graphics import graphs
 from .hosting import hosting
-from .metrics import SERIES, duration, oldest
+from .metrics import SERIES, duration
 from .models import Job
 
 
@@ -111,13 +112,23 @@ class View:
                     continue
             groups[getattr(j, GROUPS[self.group]) or "Unassigned"].append(j)
 
-        def key(j):
-            age = j.age(snap.stamp)
-            return (-(age if age is not None else -1), j.state, j.name)[self.sort], j.id
+        sort = SORTS[self.sort]
 
-        return [
-            (group, sorted(items, key=key)) for group, items in sorted(groups.items())
-        ]
+        def age_key(job):
+            age = job.age(snap.stamp)
+            return -age if age is not None else 1
+
+        def key(job):
+            value = age_key(job) if sort == "age" else getattr(job, sort)
+            return value, job.id
+
+        rows = [(group, sorted(items, key=key)) for group, items in groups.items()]
+        if sort == "age":
+            # Use the oldest visible job, with the group name breaking ties.
+            rows.sort(key=lambda row: (age_key(row[1][0]), row[0]))
+        else:
+            rows.sort(key=lambda row: row[0])
+        return rows
 
     def position(self, jobs):
         """Follow the job by ID, or keep the same position when it leaves."""
@@ -236,15 +247,12 @@ class View:
 
 def details(j, stamp):
     lines = [Text(clean(f"{j.workflow} / {j.name}  •  {j.ref}"), "bold")]
-    step = next((s.name for s in j.steps if s.status == "in_progress"), None)
-    lines.append(
-        Text(
-            clean(
-                f"{j.state.replace('in_progress', 'running')}  {duration(j.age(stamp))}  {step or ''}"
-            ),
-            QUEUE if j.state == "queued" else RUN,
-        )
-    )
+    step = next((s for s in j.steps if s.status == "in_progress"), None)
+    state = "running" if j.state == "in_progress" else j.state
+    status = f"{state}  {duration(j.age(stamp))}"
+    if step:
+        status += f"  {step.name} {duration(step.elapsed(stamp))}"
+    lines.append(Text(clean(status), QUEUE if j.state == "queued" else RUN))
     for label, value in [
         ("Runner", j.runner or "Unassigned"),
         ("Group", j.group),
@@ -279,6 +287,14 @@ def details(j, stamp):
     return lines
 
 
+def age_label(jobs, state, stamp):
+    ages = [job.age(stamp) for job in jobs if job.state == state]
+    known = max((age for age in ages if age is not None), default=None)
+    if known is None:
+        return "—"
+    return ("≥" if None in ages else "") + duration(known)
+
+
 def summary(snap, error, w):
     if not snap.stamp:
         return [
@@ -302,7 +318,7 @@ def summary(snap, error, w):
         status.append(f"  {snap.cached_runs} cached", "dim")
     n = len(failures(snap))
     ratio = f"{n}/{len(snap.done)}" if snap.done else "—"
-    wait = duration(oldest(snap, "queued")) if counts["queued"] else "—"
+    wait = age_label(snap.jobs, "queued", snap.stamp)
     metrics = [
         (ratio, "failed", "red" if n else "default"),
         (counts["queued"], "queued", QUEUE),
@@ -331,7 +347,7 @@ def summary(snap, error, w):
     if status.cell_len + 13 <= w:
         status.append("  x failures", "dim")
     extra = "  ".join(f"{counts[k]} {k}" for k in ("waiting", "pending") if counts[k])
-    longest = "longest " + duration(oldest(snap, "in_progress"))
+    longest = "longest " + age_label(snap.jobs, "in_progress", snap.stamp)
     if counts["in_progress"] and summary.cell_len + len(longest) + 2 <= w:
         summary.append("  " + longest, "dim")
     lines = [summary, status]
@@ -349,14 +365,13 @@ def summary(snap, error, w):
 
 def group_header(group, items, stamp, width):
     states = Counter(job.state for job in items)
-    ages = [job.age(stamp) for job in items if job.state == "queued"]
-    wait = duration(max(ages)) if ages and None not in ages else "—"
+    wait = age_label(items, "queued", stamp)
     queued, running = states["queued"], states["in_progress"]
     compact = width < 66
     stats = Text()
     stats.append(f"{queued:>3} Q" if compact else f"{queued:>3} queued", QUEUE)
     stats.append(" · ", "dim")
-    stats.append(f"oldest {wait:>8}", AGE if ages else "dim")
+    stats.append(f"oldest {wait:>8}", AGE if queued else "dim")
     stats.append(" · ", "dim")
     stats.append(f"{running:>3} run" if compact else f"{running:>3} running", RUN)
     if width < 44:
@@ -376,19 +391,34 @@ def group_header(group, items, stamp, width):
     return cell(group, room, "bold") + stats
 
 
+def job_title(job, width, show_workflow):
+    name = clean(job.name)
+    workflow = clean(job.workflow)
+    title = f"{workflow} / {name}" if show_workflow else name
+    if cell_len(title) <= width:
+        return title
+    # Keep a short workflow and the distinguishing end of matrix job names.
+    prefix = width // 3
+    if show_workflow and cell_len(name) + 4 < width:
+        prefix = width - cell_len(name) - 4
+        return set_cell_size(workflow, prefix) + "… / " + name
+    suffix = width - prefix - 1
+    return set_cell_size(title, prefix) + "…" + set_cell_size(title[::-1], suffix)[::-1]
+
+
 def table(v, groups, selected, snap, w, once):
     lines = []
     focus = 0
     headings = []
     rw = min(30, w // 4) if w >= 68 else 0
     refw = min(16, w // 6) if w >= 46 else 0
-    nw = max(6, w - 21 - rw - refw)
+    nw = max(6, w - 20 - rw - refw)
 
     def row(state, age, name, ref, runner):
         style = {"running": RUN, "queued": QUEUE}.get(state, "")
         line = (
             cell(state, 9, style)
-            + Text(age.rjust(8) + "  ", AGE if state == "queued" else "")
+            + Text(age.rjust(8) + " ", AGE if state == "queued" else "")
             + cell(name, nw)
         )
         if refw:
@@ -407,9 +437,7 @@ def table(v, groups, selected, snap, w, once):
             chosen = j == selected and not once
             if chosen:
                 focus = len(lines)
-            name = f"{j.workflow} / {j.name}" if v.group != 2 else j.name
-            if len(name) > nw and len(j.workflow) > nw // 2 and v.group != 2:
-                name = j.workflow[: max(4, nw // 3)] + "… / " + j.name
+            name = job_title(j, nw, v.group != 2)
             line = Text("› " if chosen else "  ") + row(
                 j.state.replace("in_progress", "running"),
                 duration(j.age(snap.stamp)),
