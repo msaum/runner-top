@@ -20,14 +20,19 @@ def api(path):
     return json.loads(run("gh", "api", "--hostname", "github.com", path))
 
 
+def repo_page(page):
+    repos = api(f"user/repos?sort=pushed&direction=desc&per_page=100&page={page}")
+    return [r for r in repos if not r.get("archived") and not r.get("disabled")], len(
+        repos
+    ) == 100
+
+
 def discover_repo():
     """Pick the most recently pushed accessible repo with an active workflow."""
     page = 1
     while True:
-        repos = api(f"user/repos?sort=pushed&direction=desc&per_page=100&page={page}")
+        repos, more = repo_page(page)
         for repo in repos:
-            if repo.get("archived") or repo.get("disabled"):
-                continue
             name = repo["full_name"]
             try:
                 number = 1
@@ -45,7 +50,7 @@ def discover_repo():
                     r"HTTP (403|404)", str(error)
                 ):
                     raise
-        if len(repos) < 100:
+        if not more:
             raise RuntimeError(
                 "No accessible active workflows found. Check gh auth status or pass -R OWNER/REPO."
             )

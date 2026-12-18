@@ -17,13 +17,12 @@ from .github import collect, discover_repo
 from .graphics import Graphics, Image, font, supports_kitty
 from .metrics import History, demo
 from .models import Snapshot
+from .picker import choose_repo
 
 
 def main():
     p = argparse.ArgumentParser(description="Read-only GitHub Actions monitor")
-    p.add_argument(
-        "-R", "--repo", help="GitHub OWNER/REPO (otherwise discover by latest push)"
-    )
+    p.add_argument("-R", "--repo", help="GitHub OWNER/REPO (skip interactive picker)")
     p.add_argument("--once", action="store_true")
     p.add_argument("--demo", action="store_true")
     mode = p.add_mutually_exclusive_group()
@@ -39,16 +38,6 @@ def main():
     a = p.parse_args()
     if a.png:
         a.once = True
-    if a.repo is None:
-        try:
-            a.repo = "" if a.demo else discover_repo()
-        except (OSError, RuntimeError, subprocess.TimeoutExpired, ValueError) as exc:
-            p.error(f"GitHub discovery failed: {exc}")
-    if not (a.demo and not a.repo) and (
-        not re.fullmatch(r"[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+", a.repo)
-        or a.repo.split("/")[1] in (".", "..")
-    ):
-        p.error("expected OWNER/REPO")
     console = Console()
     a.once |= not (console.is_terminal and sys.stdin.isatty())
     if not a.once and console.is_dumb_terminal:
@@ -56,6 +45,23 @@ def main():
             console = Console(_environ={**os.environ, "TERM": "xterm-256color"})
         else:
             a.once = True
+    if a.repo is None:
+        try:
+            if a.demo:
+                a.repo = ""
+            elif a.once:
+                a.repo = discover_repo()
+            else:
+                a.repo = choose_repo(console)
+                if not a.repo:
+                    return
+        except (OSError, RuntimeError, subprocess.TimeoutExpired, ValueError) as exc:
+            p.error(f"GitHub discovery failed: {exc}")
+    if not (a.demo and not a.repo) and (
+        not re.fullmatch(r"[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+", a.repo)
+        or a.repo.split("/")[1] in (".", "..")
+    ):
+        p.error("expected OWNER/REPO")
     graphics = None
     if a.png or (not a.once and not a.text and (a.kitty or supports_kitty())):
         try:

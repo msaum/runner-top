@@ -11,7 +11,9 @@ runner-top -R OWNER/REPO
 
 The dashboard uses the active GitHub CLI credentials through read-only `gh api` calls to github.com. For narrowly scoped access use a fine-grained token with Actions read permission on the selected repository via GH_TOKEN. No organization administration or cloud credentials are needed. The program does not save tokens.
 
-With no repository specified, runner-top checks accessible repositories in descending order of last push and selects the first non-archived, enabled repository with an active Actions workflow. The workflow can be idle. Use `-R OWNER/REPO` to skip discovery. No selection is saved.
+Run `runner-top` to choose a repository. Type any part of the owner or repository name to filter, use ↑/↓ to select and press Enter to monitor. Ctrl-U clears the search and Esc cancels. The list loads progressively, most recently pushed first. It includes accessible repositories that are neither archived nor disabled, even if they have no workflows. Push dates describe repository activity, not current CI activity.
+
+Use `-R OWNER/REPO` to skip the picker. For `--once`, `--png` and noninteractive output without `-R`, the first repository with an enabled workflow is selected automatically. No selection is saved. Demo mode stays offline.
 
 ## Installation
 
