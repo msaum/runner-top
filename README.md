@@ -1,5 +1,7 @@
 # runner-top
 
+[![CI](https://github.com/msaum/runner-top/actions/workflows/ci.yml/badge.svg)](https://github.com/msaum/runner-top/actions/workflows/ci.yml) [![Release](https://img.shields.io/github/v/release/msaum/runner-top)](https://github.com/msaum/runner-top/releases/latest) [![License](https://img.shields.io/badge/license-BSD--3--Clause-blue)](LICENSE)
+
 Watch running and queued GitHub Actions jobs for one repository. Try the offline demo before connecting GitHub.
 
 ## Installation
@@ -53,6 +55,11 @@ Discovery stops after 45 seconds, 100 requests, 64 MiB of responses or 5,000 rep
 
 ## Usage
 
+Press **R** to switch repositories while monitoring. Polling pauses while the picker is open. Cancel with Ctrl-D or press Esc with an empty search to keep your current view. Choosing a different repository clears the history, filter, selection and cached jobs. Switching is unavailable in the offline demo and during a GitHub cooldown.
+
+Queued jobs are flagged at 10 minutes by default. Set a whole number of minutes with `--warn-after 5`, or use `--warn-after 0` to disable warnings. Try `runner-top --demo --warn-after 1` to see an example. Look for `queued!` in the job list and `!oldest` (or `!age`) in the headline. Press `?` for the threshold, count and list of flagged jobs across the repository, including jobs hidden by the filter. Warnings use known creation times at the last successful poll. Time spent waiting for dependencies can count toward the threshold.
+
+* Run `runner-top --version` to check the installed version.
 * Run `runner-top --demo` for offline data, `--once` for a text snapshot, or `--png charts.png` to export charts. The export writes a private file (mode `0600`) and atomically replaces the destination entry, including an existing symlink. Choose a trusted directory.
 * Kitty graphics are detected automatically. Kitty charts and PNG exports use a bundled font on macOS and Linux. Use `--kitty` to force graphics or `--text` for terminal charts.
 
@@ -69,6 +76,7 @@ Discovery stops after 45 seconds, 100 requests, 64 MiB of responses or 5,000 rep
 | PgUp / PgDn | Move through jobs or details |
 | Esc | Close the current view, then clear the filter |
 | ? | Show controls |
+| R | Switch repositories |
 | r / q | Refresh / quit |
 
 ## Reading the dashboard

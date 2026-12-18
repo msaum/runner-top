@@ -259,7 +259,7 @@ class View:
                     self.message = "No browser available"
             else:
                 self.message = "No GitHub link available"
-        elif key in ("q", "r"):
+        elif key in ("q", "r", "R"):
             return key
 
 
@@ -313,7 +313,19 @@ def age_label(jobs, state, stamp):
     return ("≥" if None in ages else "") + duration(known)
 
 
-def summary(snap, error, w, refresh="", note_limit=None):
+def queue_warnings(snap, minutes):
+    if not minutes:
+        return set()
+    return {
+        job.id
+        for job in snap.jobs
+        if job.state == "queued"
+        and (age := job.age(snap.stamp)) is not None
+        and age >= minutes * 60
+    }
+
+
+def summary(snap, error, w, refresh="", note_limit=None, warnings=0):
     if not snap.stamp:
         return [
             Text(
@@ -347,7 +359,7 @@ def summary(snap, error, w, refresh="", note_limit=None):
     metrics = [
         (ratio, "failed", "red" if n else "default"),
         (counts["queued"], "queued", QUEUE),
-        (wait, "oldest", AGE),
+        (wait, "oldest", "red" if warnings else AGE),
         (counts["in_progress"], "running", RUN),
     ]
 
@@ -359,7 +371,7 @@ def summary(snap, error, w, refresh="", note_limit=None):
             if line:
                 line.append("  ")
             line.append(
-                f"{label} {value}"
+                ("!" if warnings else "") + f"{label} {value}"
                 if label in ("oldest", "age")
                 else f"{value} {label}",
                 "bold " + color,
@@ -444,7 +456,7 @@ def job_title(job, width, show_workflow):
     return middle_ellipsis(title, width)
 
 
-def table(v, groups, selected, snap, w, once):
+def table(v, groups, selected, snap, w, once, warnings=frozenset()):
     lines = []
     focus = 0
     headings = []
@@ -453,7 +465,7 @@ def table(v, groups, selected, snap, w, once):
     nw = max(6, w - 20 - rw - refw)
 
     def row(state, age, name, ref, runner):
-        style = {"running": RUN, "queued": QUEUE}.get(state, "")
+        style = {"running": RUN, "queued": QUEUE, "queued!": "bold red"}.get(state, "")
         line = (
             cell(state, 9, style)
             + Text(age.rjust(8) + " ", AGE if state == "queued" else "")
@@ -477,7 +489,9 @@ def table(v, groups, selected, snap, w, once):
                 focus = len(lines)
             name = job_title(j, nw, v.group != 2)
             line = Text("› " if chosen else "  ") + row(
-                j.state.replace("in_progress", "running"),
+                "queued!"
+                if j.id in warnings
+                else j.state.replace("in_progress", "running"),
                 duration(j.age(snap.stamp)),
                 name,
                 j.ref,
@@ -564,7 +578,11 @@ def failure_table(runs, stamp, width, focus=None):
 def render(a, v, snap, history, width, height, error="", refresh=""):
     w = max(12, width - 4)
     note_limit = None if a.once else max(1, height // 5)
-    pinned = summary(snap, error, w, refresh, 0 if v.help else note_limit)
+    threshold = getattr(a, "warn_after", 10)
+    warnings = queue_warnings(snap, threshold)
+    pinned = summary(
+        snap, error, w, refresh, 0 if v.help else note_limit, len(warnings)
+    )
     if not (v.details or v.recent or v.help or a.once):
         modes = f"g {GROUPS[v.group]}  s {SORTS[v.sort]}"
         if len(pinned) > 1 and pinned[1].cell_len + len(modes) + 2 <= w:
@@ -639,15 +657,40 @@ def render(a, v, snap, history, width, height, error="", refresh=""):
     focus = 0
     headings = []
     failed = failures(snap)
-    footer = "↑↓ select  ↵ details  f filter  c charts  r refresh  ? help  q quit"
-    if w < 69:
-        footer = "↑↓ select  ↵ details  ? help  q quit"
+    hint = f"? warnings ({len(warnings)})" if warnings else "? help"
+    switch = "" if a.demo else "R switch repo  "
+    footer = f"{switch}r refresh  {hint}  q quit"
+    if cell_len(footer) + 22 <= w:
+        footer = "↑↓ select  ↵ details  " + footer
+    if cell_len(footer) > w:
+        footer = ("" if a.demo else "R repo  ") + "r refresh  ? help  q quit"
     if v.help:
         lines = []
+        if not a.demo:
+            lines.append(Text("R            Switch repository"))
+        if threshold:
+            lines.append(
+                Text(
+                    f"Queue ≥{threshold}m • {len(warnings)} flagged across repo",
+                    "bold red" if warnings else "dim",
+                )
+            )
+        else:
+            lines.append(Text("Queue warnings off", "dim"))
         for note in snap.notes:
             for i, part in enumerate(chop_cells(clean(note), w - 2)):
                 lines.append(Text(("* " if i == 0 else "  ") + part, "yellow"))
         lines.extend(Text(s) for s in HELP)
+        if warnings:
+            lines.append(Text("Queued at last poll • all groups", "bold red"))
+            for job in snap.jobs:
+                if job.id in warnings:
+                    lines.append(
+                        Text(
+                            f"{duration(job.age(snap.stamp))}  "
+                            + job_title(job, max(6, w - 12), True)
+                        )
+                    )
         footer = "↑↓ scroll  Esc back  q quit"
     elif v.inspected_run:
         run = v.inspected_run
@@ -687,7 +730,9 @@ def render(a, v, snap, history, width, height, error="", refresh=""):
             lines.append(line)
         footer = "↑↓ scroll  o open  Esc back  q quit"
     else:
-        header, lines, focus, headings = table(v, groups, selected, snap, w, a.once)
+        header, lines, focus, headings = table(
+            v, groups, selected, snap, w, a.once, warnings
+        )
         if jobs:
             pinned.append(header)
         else:
