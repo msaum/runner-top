@@ -9,6 +9,7 @@ import termios
 import time
 import tty
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 
 from rich.console import Console
 from rich.live import Live
@@ -20,6 +21,7 @@ from .keys import read_key
 from .metrics import History, demo
 from .models import Snapshot
 from .picker import choose_repo
+from .titles import tab_title
 
 
 def retry_status(due, now):
@@ -55,6 +57,11 @@ def main():
             console = Console(_environ={**os.environ, "TERM": "xterm-256color"})
         else:
             a.once = True
+    with nullcontext() if a.once else tab_title(console.file):
+        run(p, a, console)
+
+
+def run(p, a, console):
     if a.repo is None:
         try:
             if a.demo:

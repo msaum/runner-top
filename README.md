@@ -13,6 +13,8 @@ From the root of a Linux or macOS checkout, run the following commands for a fir
 
 Press `q` to quit. The demo uses synthetic data and needs no GitHub credentials. The installer runs without sudo and leaves your shell configuration alone.
 
+Interactive sessions name the current Herdr tab, hc terminal, tmux window or GNU Screen window `runner-top`. On exit, runner-top tries to restore the previous name or automatic naming. With Herdr Desktop open locally, runner-top uses `herdr-app` to rename the tab containing its hc terminal. It also clears the hc terminal title on exit so the shell can set it again. Ordinary terminals, redirected output, `--once` and `--png` are unaffected.
+
 ### What to expect
 
 1. **Check for uv.** If you see “everything’s installed!” here, uv is ready. Keep the terminal open for the next two steps.
