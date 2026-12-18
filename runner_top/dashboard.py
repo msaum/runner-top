@@ -59,6 +59,7 @@ class View:
     sort: int = 0
     mode: str = "auto"
     selected: int | None = None
+    last_index: int = 0
     query: str = ""
     editing: bool = False
     original: tuple[str, int | None] = ("", None)
@@ -100,6 +101,18 @@ class View:
             (group, sorted(items, key=key)) for group, items in sorted(groups.items())
         ]
 
+    def position(self, jobs):
+        """Follow the job by ID, or keep the same position when it leaves."""
+        if not jobs:
+            return 0
+        index = next(
+            (i for i, j in enumerate(jobs) if j.id == self.selected),
+            min(self.last_index, len(jobs) - 1),
+        )
+        if not self.details or jobs[index].id == self.selected:
+            self.last_index = index
+        return index
+
     def handle(self, key, snap, height=24):
         self.message = ""
         if self.editing:
@@ -116,7 +129,7 @@ class View:
                 self.query += key
             return
         jobs = [j for _, items in self.rows(snap) for j in items]
-        pos = next((i for i, j in enumerate(jobs) if j.id == self.selected), 0)
+        pos = self.position(jobs)
         if key == "?":
             self.help = not self.help
             self.scroll = 0
@@ -147,7 +160,8 @@ class View:
             elif self.details:
                 self.scroll = max(0, self.scroll + delta)
             elif jobs:
-                self.selected = jobs[max(0, min(len(jobs) - 1, pos + delta))].id
+                self.last_index = max(0, min(len(jobs) - 1, pos + delta))
+                self.selected = jobs[self.last_index].id
         elif (
             key in ("\r", "\n")
             and not (self.help or self.recent)
@@ -253,30 +267,52 @@ def summary(snap, error, w):
     counts = Counter(j.state for j in snap.jobs)
     age = max(0, int(time.time() - snap.stamp))
     partial = bool(snap.notes)
-    stamp = f"{'STALE' if error else 'Updated'} {duration(age)} ago"
+    status = Text()
+    status.append("STALE" if error else "Updated", "bold yellow" if error else "dim")
+    status.append(f" {duration(age)} ago", "dim")
     if partial:
-        stamp += "  PARTIAL*"
-    status = Text(stamp, "bold yellow" if error or partial else "dim")
-    status.append(f"  {snap.fetched}/{snap.runs} runs")
-    if snap.done:
-        n = len(failures(snap))
-        status.append(f"  {n}/{len(snap.done)} failed [x]", "bold red" if n else "dim")
-    summary = Text("Observed  " if partial else "", "yellow")
-    summary.append(f"{counts['in_progress']} running  ", "bold " + RUN)
-    summary.append(f"{counts['queued']} queued  ", "bold " + QUEUE)
-    if counts["queued"]:
-        summary.append(
-            "oldest " + duration(oldest(snap, "queued")) + "  ", "bold " + AGE
-        )
+        status.append("  PARTIAL*", "bold yellow")
+    status.append(f"  {snap.fetched}/{snap.runs} runs", "dim")
+    n = len(failures(snap))
+    ratio = f"{n}/{len(snap.done)}" if snap.done else "—"
+    wait = duration(oldest(snap, "queued")) if counts["queued"] else "—"
+    metrics = [
+        (ratio, "failed", "red" if n else "default"),
+        (counts["queued"], "queued", QUEUE),
+        (wait, "oldest", AGE),
+        (counts["in_progress"], "running", RUN),
+    ]
+
+    def headline(labels):
+        line = Text()
+        for (value, _, color), label in zip(metrics, labels):
+            if line:
+                line.append("  ")
+            line.append(
+                f"{label} {value}"
+                if label in ("oldest", "age")
+                else f"{value} {label}",
+                "bold " + color,
+            )
+        return line
+
+    summary = headline([m[1] for m in metrics])
+    if summary.cell_len > w:
+        summary = headline(["fail", "Q", "age", "run"])
+    if partial:
+        status.append("  Observed", "dim")
+    if status.cell_len + 13 <= w:
+        status.append("  x failures", "dim")
     extra = "  ".join(f"{counts[k]} {k}" for k in ("waiting", "pending") if counts[k])
     longest = "longest " + duration(oldest(snap, "in_progress"))
-    if counts["in_progress"] and summary.cell_len + len(extra) + len(longest) + 2 <= w:
-        summary.append(longest + "  ", "dim")
-    lines = [status, summary]
-    if summary.cell_len + len(extra) <= w:
-        summary.append(extra)
-    elif extra:
-        lines.append(Text(extra))
+    if counts["in_progress"] and summary.cell_len + len(longest) + 2 <= w:
+        summary.append("  " + longest, "dim")
+    lines = [summary, status]
+    if extra:
+        if status.cell_len + len(extra) + 2 <= w:
+            status.append("  " + extra)
+        else:
+            lines.append(Text(extra))
     if error:
         lines.append(Text(clean(error), "yellow"))
     if partial:
@@ -340,7 +376,8 @@ def render(a, v, snap, history, width, height, error=""):
     pinned = summary(snap, error, w)
     groups = v.rows(snap)
     jobs = [j for _, items in groups for j in items]
-    selected = next((j for j in jobs if j.id == v.selected), None)
+    pos = v.position(jobs)
+    selected = jobs[pos] if jobs and jobs[pos].id == v.selected else None
     if selected and v.details:
         v.saved = selected
         v.saved_at = snap.stamp
@@ -354,7 +391,7 @@ def render(a, v, snap, history, width, height, error=""):
             pinned.append(Text(reason + " • last known details", "yellow"))
             selected = v.saved
         else:
-            selected = jobs[0] if jobs else None
+            selected = jobs[pos] if jobs else None
             v.selected = selected.id if selected else None
             v.details = False
     if v.editing or v.query:

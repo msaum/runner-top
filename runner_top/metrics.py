@@ -46,11 +46,17 @@ def metric_value(index, value):
     return duration(round(value * 60)) if index == 2 else str(value)
 
 
+class Observations(deque):
+    def __init__(self, seconds):
+        super().__init__(maxlen=720)
+        self.seconds = seconds
+
+
 class History:
     """Keep actual observations, including failed attempts."""
 
-    def __init__(self):
-        self.points = deque(maxlen=720)
+    def __init__(self, seconds=30):
+        self.points = Observations(seconds)
 
     def add(self, stamp, snapshot):
         point = sample(snapshot) if snapshot else ((None, None, None), True)
@@ -58,20 +64,32 @@ class History:
 
 
 def window(history, span):
-    """Resample both renderers on the same elapsed-time scale, anchored at the latest poll."""
-    from statistics import median
-
-    records = list(history)
-    intervals = [b[0] - a[0] for a, b in zip(records, records[1:]) if b[0] > a[0]]
-    cadence = max(1, round(median(intervals[-9:]))) if intervals else 30
-    end = records[-1][0]
+    """Fixed wall-clock buckets. Show peaks, but hold only the last observation."""
+    cadence = getattr(history, "seconds", 30)
+    end = int(history[-1][0] // cadence)
     slots = {}
-    for stamp, point in reversed(records):
-        age = round((end - stamp) / cadence)
-        if 0 <= age < span:
-            slots.setdefault(age, point)
-    gap = ((None, None, None), False)
-    return [slots.get(i, gap) for i in range(max(slots), -1, -1)], cadence
+    for stamp, (values, partial) in history:
+        age = end - int(stamp // cadence)
+        if not 0 <= age < span:
+            continue
+        previous, marker, _ = slots.get(age, (values, "", values))
+        peak = tuple(
+            max((v for v in pair if v is not None), default=None)
+            for pair in zip(previous, values)
+        )
+        if values[0] is None:
+            marker = "!"
+        elif partial and not marker:
+            marker = "*"
+        slots[age] = (peak, marker, values)
+    result = []
+    for age in range(max(slots), -1, -1):
+        if age in slots:
+            peak, marker, last = slots[age]
+            result.append((peak, marker))
+        else:
+            result.append((last, "held" if last[0] is not None else ""))
+    return result, cadence
 
 
 def axis_label(age, cadence):

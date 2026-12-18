@@ -4,15 +4,16 @@ import select
 import sys
 import termios
 import tty
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from queue import Empty, SimpleQueue
+from threading import Thread
 
 from rich.console import Group
 from rich.live import Live
 from rich.panel import Panel
 from rich.text import Text
 
-from .github import repo_page, request_session
+from .github import RequestGroup, repo_page, request_session
 from .keys import read_key
 
 
@@ -92,44 +93,68 @@ class Picker:
         )
 
 
+def load_pages(results, stop):
+    """Fetch serially off the UI thread. Only the UI mutates picker state."""
+    page = 1
+    while not stop.is_set():
+        try:
+            entries, more = repo_page(page)
+        except Exception as exc:
+            results.put(([], False, exc))
+            return
+        if stop.is_set():
+            return
+        results.put((entries, more, None))
+        if not more:
+            return
+        page += 1
+
+
+def _page_worker(results, requests):
+    with request_session(requests):
+        load_pages(results, requests.stop)
+
+
 def choose_repo(console):
     picker = Picker()
     warning = ""
-    page = 1
+    loading = True
     old = termios.tcgetattr(sys.stdin)
-    pool = ThreadPoolExecutor(1)
+    requests = RequestGroup()
+    results = SimpleQueue()
     try:
         tty.setcbreak(sys.stdin)
-        with (
-            request_session(),
-            Live(console=console, screen=True, auto_refresh=False) as live,
-        ):
-            future = pool.submit(repo_page, page)
+        with Live(console=console, screen=True, auto_refresh=False) as live:
+            Thread(target=_page_worker, args=(results, requests), daemon=True).start()
             previous = None
             while True:
-                if future and future.done():
-                    try:
-                        entries, more = future.result()
-                    except Exception as exc:
+                try:
+                    entries, loading, error = results.get_nowait()
+                except Empty:
+                    pass
+                else:
+                    if error:
                         if not picker.repos:
-                            raise
-                        warning = f"Partial list • {exc}"
-                        more = False
-                    else:
-                        for entry in entries:
-                            picker.repos[entry["full_name"]] = (
-                                entry.get("pushed_at") or ""
-                            )[:10]
-                    page += 1
-                    future = pool.submit(repo_page, page) if more else None
-                    if not future and not picker.repos:
+                            raise error
+                        warning = f"Partial list • {error}"
+                    for entry in entries:
+                        picker.repos[entry["full_name"]] = (
+                            entry.get("pushed_at") or ""
+                        )[:10]
+                    if not loading and not picker.repos:
                         raise RuntimeError(
                             "No repositories available. Check gh auth status or use -R OWNER/REPO."
                         )
-                frame = console.size, picker.query, picker.index, page
+                frame = (
+                    console.size,
+                    picker.query,
+                    picker.index,
+                    len(picker.repos),
+                    loading,
+                )
                 if frame != previous:
                     live.update(
-                        picker.panel(*console.size, bool(future), warning), refresh=True
+                        picker.panel(*console.size, loading, warning), refresh=True
                     )
                     previous = frame
                 if not select.select([sys.stdin], [], [], 0.1)[0]:
@@ -141,5 +166,5 @@ def choose_repo(console):
                 if result is not None:
                     return result
     finally:
+        requests.cancel()
         termios.tcsetattr(sys.stdin, termios.TCSADRAIN, old)
-        pool.shutdown(wait=True, cancel_futures=True)

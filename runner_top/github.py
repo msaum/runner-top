@@ -4,38 +4,56 @@ import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime
-from threading import Lock
+from threading import Event, Lock, local
 
 from .models import Job, Snapshot
 
-# The CLI has one active UI. Cancel only gh children owned by this process.
-_lock = Lock()
-_children = set()
-_stopping = False
 
+class RequestGroup:
+    """Own the gh children for one dashboard or picker lifetime."""
 
-@contextmanager
-def request_session():
-    global _stopping
-    with _lock:
-        _stopping = False
-    try:
-        yield
-    finally:
-        with _lock:
-            _stopping = True
-            for child in _children:
+    def __init__(self):
+        self.lock = Lock()
+        self.children = set()
+        self.stop = Event()
+
+    def cancel(self):
+        with self.lock:
+            self.stop.set()
+            for child in self.children:
                 child.kill()
 
 
+# Nested dashboard executor threads share a group. The picker can outlive
+# its UI briefly, so its worker must never join or cancel the dashboard group.
+_dashboard = RequestGroup()
+_worker = local()
+
+
+@contextmanager
+def request_session(group=None):
+    requests = group or _dashboard
+    if group is None:
+        requests.stop.clear()
+    else:
+        _worker.requests = requests
+    try:
+        yield
+    finally:
+        requests.cancel()
+        if group is not None:
+            del _worker.requests
+
+
 def run(*args):
-    with _lock:
-        if _stopping:
+    requests = getattr(_worker, "requests", _dashboard)
+    with requests.lock:
+        if requests.stop.is_set():
             raise RuntimeError("GitHub request cancelled")
         child = subprocess.Popen(
             args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
         )
-        _children.add(child)
+        requests.children.add(child)
     try:
         stdout, stderr = child.communicate(timeout=15)
         if child.returncode:
@@ -47,8 +65,8 @@ def run(*args):
         if child.poll() is None:
             child.kill()
             child.communicate()
-        with _lock:
-            _children.discard(child)
+        with requests.lock:
+            requests.children.discard(child)
 
 
 def api(path):

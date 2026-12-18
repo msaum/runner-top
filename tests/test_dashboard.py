@@ -42,7 +42,7 @@ class DashboardTests(unittest.TestCase):
         h.add(190, demo(3))
         points, cadence = window(h.points, 30)
         self.assertEqual((len(points), cadence), (4, 30))
-        self.assertEqual(points[2], ((None, None, None), True))
+        self.assertEqual(points[2], ((None, None, None), "!"))
         self.assertEqual(duration(3724), "1:02:04")
 
     @patch("runner_top.github.api", return_value={"workflow_runs": []})
@@ -174,9 +174,9 @@ class DashboardTests(unittest.TestCase):
             for t in [0, 1, 2, 4, 5]:
                 h.add(seconds * t, demo(t))
             data, interval = window(h.points, 60)
-            self.assertEqual(interval, seconds)
-            self.assertEqual(len(data), 6)
-            self.assertIsNone(data[3][0][0])
+            self.assertEqual(interval, 30)
+            self.assertEqual(len(data), 5 * seconds // 30 + 1)
+            self.assertEqual(data[3 * seconds // 30][1], "held")
 
     def test_cancel_filter_and_recover_details(self):
         snap = demo(0)
@@ -225,3 +225,85 @@ class DashboardTests(unittest.TestCase):
             for key in "xo":
                 view.handle(key, snap)
             browser.assert_called_once_with(snap.done[-1]["html_url"])
+
+    def test_selection_tracks_position_after_departure(self):
+        a = SimpleNamespace(demo=True, repo="", once=False, graphics=None, png=None)
+        snap = demo(0)
+        view = View()
+
+        def ordered():
+            return [job for _, items in view.rows(snap) for job in items]
+
+        jobs = ordered()
+        view.selected = jobs[4].id
+        render(a, view, snap, [], 80, 24)
+        snap.jobs.remove(jobs[4])
+        render(a, view, snap, [], 80, 24)
+        self.assertEqual(view.selected, ordered()[4].id)
+        view.handle("j", snap)
+        self.assertEqual(view.selected, ordered()[5].id)
+        snap.jobs.remove(ordered()[5])
+        view.handle("j", snap)
+        self.assertEqual(view.selected, ordered()[6].id)
+
+    def test_health_precedes_metadata(self):
+        from runner_top.dashboard import summary
+
+        for width in [60, 80, 120]:
+            snap = demo(0)
+            snap.notes = ["Incomplete"]
+            headline, status, *_ = summary(snap, "Network unavailable", width - 4)
+            self.assertLessEqual(headline.cell_len, width - 4)
+            for label in ["1/10 failed", "4 queued", "oldest 1:56", "5 running"]:
+                self.assertIn(label, headline.plain)
+            self.assertIn("STALE", status.plain)
+            self.assertIn("PARTIAL", status.plain)
+
+    def test_warnings_do_not_highlight_coverage(self):
+        from runner_top.dashboard import summary
+
+        snap = demo(0)
+        snap.notes = ["Incomplete"]
+        status = summary(snap, "Unavailable", 56)[1]
+        console = Console()
+        for word in ["STALE", "PARTIAL*"]:
+            self.assertTrue(
+                status.get_style_at_offset(console, status.plain.index(word)).bold
+            )
+        for word in ["ago", "runs"]:
+            style = status.get_style_at_offset(console, status.plain.index(word))
+            self.assertTrue(style.dim)
+            self.assertFalse(style.bold)
+
+    def test_peak_survives_poll_change(self):
+        from runner_top.graphics import graphs
+
+        h = History()
+        for t, n in [(0, 1), (5, 9), (10, 2), (110, 1), (210, 1)]:
+            h.add(
+                t,
+                Snapshot(
+                    [
+                        Job(i, "queued", "CI", "job", "main", created=0)
+                        for i in range(n)
+                    ],
+                    stamp=t,
+                ),
+            )
+        data, cadence = window(h.points, 60)
+        self.assertEqual(cadence, 30)
+        self.assertEqual(data[0][0][1], 9)
+        self.assertEqual(data[1][0][1], 2)
+        self.assertLess(abs((len(data) - 1) * cadence - 205), cadence)
+        self.assertIn("Queued 1", graphs(h.points, 80, 2)[2].plain)
+
+    def test_failed_poll_and_immediate_retry(self):
+        from runner_top.graphics import graphs
+
+        h = History()
+        for t in [0, 30, 60, 90, 95]:
+            h.add(t, None if t == 90 else demo(0))
+        self.assertEqual(window(h.points, 60)[0][-1][1], "!")
+        line = graphs(h.points, 80, 1)[0].plain
+        self.assertIn("Running 5", line)
+        self.assertTrue(line.endswith("!"))

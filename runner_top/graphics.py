@@ -38,10 +38,10 @@ def graphs(history, width, depth):
         def fmt(v):
             return metric_value(i, v)
 
-        current, partial = samples[-1]
+        current = history[-1][1][0][i]
+        marker = data[-1][1]
         heading = f"{label} {fmt(current)}{unit if current is not None else ''}"
-        if partial:
-            heading += "*"
+        heading += marker
         for row in range(1, depth + 1):
             caption = heading if row == 1 else f"peak {fmt(peak)}" if row == 2 else ""
             line = Text(
@@ -60,15 +60,22 @@ def graphs(history, width, depth):
                 block = " ▁▂▃▄▅▆▇█"[max(0, min(8, level - 8 * (depth - row)))]
                 if row == depth and not value:
                     block = "·" if value is None else "─"
-                if row == depth and missing:
-                    block = "!" if value is None else "*"
+                if row == depth and missing in ("!", "*"):
+                    block = missing
                 if block == " ":
                     line.append(grid, "bright_black")
                 else:
-                    line.append(block, "yellow" if missing else color)
+                    line.append(
+                        block,
+                        "dim " + color
+                        if missing == "held"
+                        else "yellow"
+                        if missing
+                        else color,
+                    )
             lines.append(line)
     lines.append(
-        Text(f"~{cadence}s/grid".ljust(gutter - 1) + "└" + "".join(axis), "dim")
+        Text(f"{cadence}s/grid".ljust(gutter - 1) + "└" + "".join(axis), "dim")
     )
     return lines
 
@@ -103,7 +110,8 @@ def chart(history, cols, rows):
         top = y + 8
         base = y + band - 8
         rgb = bytes.fromhex(color[1:])
-        current, partial = data[-1]
+        current = history[-1][1][0]
+        marker = data[-1][1]
         vals = [v for v, _ in series(data, i)]
         peak = max((v for v in vals if v is not None), default=None)
 
@@ -115,7 +123,7 @@ def chart(history, cols, rows):
         size = 20 if margin > 100 and band >= 60 else 14
         d.text(
             (11, y + max(28, band // 2)),
-            fmt(current[i]) + ("*" if partial else ""),
+            fmt(current[i]) + marker,
             font=font(size),
             fill=ink,
             anchor="lm",
@@ -149,6 +157,8 @@ def chart(history, cols, rows):
         segments = []
         prev = None
         for idx, v in enumerate(vals):
+            if data[idx][1] == "!":
+                prev = None
             if v is None:
                 prev = None
                 continue
@@ -158,7 +168,17 @@ def chart(history, cols, rows):
             )
             if prev:
                 m.polygon([prev, point, (point[0], base), (prev[0], base)], fill=255)
-                segments.append((prev, point, amber if data[idx][1] else color))
+                segments.append(
+                    (
+                        prev,
+                        point,
+                        muted
+                        if data[idx][1] == "held"
+                        else amber
+                        if data[idx][1]
+                        else color,
+                    )
+                )
             else:
                 d.ellipse(
                     (point[0] - 2, point[1] - 2, point[0] + 2, point[1] + 2),
@@ -166,7 +186,7 @@ def chart(history, cols, rows):
                 )
             if not prev:
                 m.rectangle((point[0] - 4, point[1], point[0], base), fill=255)
-            prev = point
+            prev = None if data[idx][1] == "!" else point
         tint = Image.new("RGB", img.size)
         brush = ImageDraw.Draw(tint)
         for py in range(top, base + 1):
@@ -182,17 +202,15 @@ def chart(history, cols, rows):
             d.line((p, q), fill=c, width=3)
         if prev:
             px, py = prev
-            d.ellipse(
-                (px - 5, py - 5, px + 5, py + 5), fill=amber if partial else color
-            )
+            d.ellipse((px - 5, py - 5, px + 5, py + 5), fill=amber if marker else color)
             d.ellipse((px - 2, py - 2, px + 2, py + 2), fill=ink)
         # Keep annotation glyphs above the fills and point markers.
         for idx, (_, flagged) in enumerate(data):
             px = x(len(data) - 1 - idx)
-            if flagged:
+            if flagged in ("!", "*"):
                 d.text(
                     (px, top),
-                    "!" if data[idx][0][0] is None else "*",
+                    flagged,
                     font=font(14),
                     fill=amber,
                     anchor="mt",

@@ -59,3 +59,49 @@ class PagingTests(unittest.TestCase):
         self.assertEqual(picker.index, 59)
         picker.key("\x1b[H")
         self.assertEqual(picker.index, 0)
+
+
+class BackgroundPickerTests(unittest.TestCase):
+    def test_cancel_during_page_load_discards_late_results(self):
+        from queue import SimpleQueue
+        from threading import Event, Thread
+
+        from runner_top.picker import load_pages
+
+        stop, blocked, release = Event(), Event(), Event()
+        results = SimpleQueue()
+
+        def page(number):
+            if number == 2:
+                blocked.set()
+                release.wait(2)
+            return [{"full_name": f"example/repo{number}"}], True
+
+        with patch("runner_top.picker.repo_page", side_effect=page) as fetch:
+            thread = Thread(target=load_pages, args=(results, stop), daemon=True)
+            thread.start()
+            try:
+                self.assertTrue(blocked.wait(1))
+                self.assertEqual(
+                    results.get_nowait()[0][0]["full_name"], "example/repo1"
+                )
+            finally:
+                stop.set()
+                release.set()
+                thread.join(1)
+            self.assertFalse(thread.is_alive())
+            self.assertTrue(results.empty())
+            self.assertEqual(fetch.call_count, 2)
+
+    def test_picker_cleanup_does_not_cancel_dashboard(self):
+        import sys
+
+        from runner_top.github import RequestGroup, request_session, run
+
+        requests = RequestGroup()
+        with request_session():
+            with request_session(requests):
+                requests.cancel()
+                with self.assertRaisesRegex(RuntimeError, "cancelled"):
+                    run(sys.executable, "-c", "print('never')")
+            self.assertEqual(run(sys.executable, "-c", "print('ok')").strip(), "ok")

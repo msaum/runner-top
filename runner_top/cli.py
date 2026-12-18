@@ -74,7 +74,7 @@ def main():
             if a.png or a.kitty:
                 p.error(f"Graphics require Pillow and DejaVu Sans Mono ({exc})")
     a.graphics = graphics
-    history = History()
+    history = History(5 if a.demo else 30)
     view = View()
     snap = Snapshot(stamp=0)
     error = "Loading GitHub Actions…"
