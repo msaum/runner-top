@@ -313,13 +313,13 @@ def age_label(jobs, state, stamp):
     return ("≥" if None in ages else "") + duration(known)
 
 
-def summary(snap, error, w):
+def summary(snap, error, w, refresh="", note_limit=None):
     if not snap.stamp:
         return [
             Text(
                 "Loading GitHub Actions…"
                 if error.startswith("Loading")
-                else "No data • " + clean(error),
+                else "No data • " + (refresh + " • " if refresh else "") + clean(error),
                 "yellow",
             )
         ]
@@ -329,11 +329,17 @@ def summary(snap, error, w):
     status = Text()
     status.append("STALE" if error else "Updated", "bold yellow" if error else "dim")
     status.append(f" {duration(age)} ago", "dim")
+    if refresh:
+        status.append("  " + refresh, "cyan")
+    coverage = Text()
     if partial:
-        status.append("  PARTIAL*", "bold yellow")
-    status.append(f"  {snap.fetched}/{snap.runs} runs", "dim")
+        coverage.append("Observed ", "dim")
+    coverage.append(f"{snap.fetched}/{snap.runs} runs", "dim")
     if snap.cached_runs:
-        status.append(f"  {snap.cached_runs} cached", "dim")
+        coverage.append(f"  {snap.cached_runs} cached", "yellow")
+    split = status.cell_len + 2 + coverage.cell_len > w
+    if not split:
+        status.append("  ").append(coverage)
     n = len(failures(snap))
     decided = n + sum(run.get("conclusion") == "success" for run in snap.done)
     ratio = f"{n}/{decided}" if decided else "—"
@@ -347,6 +353,8 @@ def summary(snap, error, w):
 
     def headline(labels):
         line = Text()
+        if partial:
+            line.append("PARTIAL*", "bold yellow")
         for (value, _, color), label in zip(metrics, labels):
             if line:
                 line.append("  ")
@@ -361,8 +369,6 @@ def summary(snap, error, w):
     summary = headline([m[1] for m in metrics])
     if summary.cell_len > w:
         summary = headline(["fail", "Q", "age", "run"])
-    if partial:
-        status.append("  Observed", "dim")
     shortcut = "  [x] failures"
     if status.cell_len + len(shortcut) <= w:
         status.append(shortcut, "dim")
@@ -371,6 +377,8 @@ def summary(snap, error, w):
     if counts["in_progress"] and summary.cell_len + len(longest) + 2 <= w:
         summary.append("  " + longest, "dim")
     lines = [summary, status]
+    if split:
+        lines.append(coverage)
     if extra:
         if status.cell_len + len(extra) + 2 <= w:
             status.append("  " + extra)
@@ -378,8 +386,20 @@ def summary(snap, error, w):
             lines.append(Text(extra))
     if error:
         lines.append(Text(clean(error), "yellow"))
-    if partial:
-        lines.append(Text(clean("* " + " • ".join(snap.notes)), "yellow"))
+    if partial and note_limit != 0:
+        notes = [clean(note) for note in snap.notes]
+        joined = "* " + " • ".join(notes)
+        if cell_len(joined) <= w:
+            lines.append(Text(joined, "yellow"))
+        else:
+            # Keep a burst of warnings from displacing the job table.
+            shown = len(notes) if note_limit is None else min(note_limit, len(notes))
+            for i, note in enumerate(notes[:shown]):
+                lines.append(Text(("* " if i == 0 else "  ") + note, "yellow"))
+            hidden = len(notes) - shown
+            if hidden:
+                noun = "warning" if hidden == 1 else "warnings"
+                lines.append(Text(f"  +{hidden} more {noun} • ? all", "yellow"))
     return lines
 
 
@@ -541,9 +561,10 @@ def failure_table(runs, stamp, width, focus=None):
     return header, lines
 
 
-def render(a, v, snap, history, width, height, error=""):
+def render(a, v, snap, history, width, height, error="", refresh=""):
     w = max(12, width - 4)
-    pinned = summary(snap, error, w)
+    note_limit = None if a.once else max(1, height // 5)
+    pinned = summary(snap, error, w, refresh, 0 if v.help else note_limit)
     if not (v.details or v.recent or v.help or a.once):
         modes = f"g {GROUPS[v.group]}  s {SORTS[v.sort]}"
         if len(pinned) > 1 and pinned[1].cell_len + len(modes) + 2 <= w:
@@ -622,7 +643,11 @@ def render(a, v, snap, history, width, height, error=""):
     if w < 69:
         footer = "↑↓ select  ↵ details  ? help  q quit"
     if v.help:
-        lines = [Text(s) for s in HELP]
+        lines = []
+        for note in snap.notes:
+            for i, part in enumerate(chop_cells(clean(note), w - 2)):
+                lines.append(Text(("* " if i == 0 else "  ") + part, "yellow"))
+        lines.extend(Text(s) for s in HELP)
         footer = "↑↓ scroll  Esc back  q quit"
     elif v.inspected_run:
         run = v.inspected_run

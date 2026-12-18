@@ -1,4 +1,5 @@
 import argparse
+import math
 import os
 import re
 import select
@@ -19,6 +20,12 @@ from .keys import read_key
 from .metrics import History, demo
 from .models import Snapshot
 from .picker import choose_repo
+
+
+def retry_status(due, now):
+    remaining = max(0, math.ceil(due - now))
+    minutes, seconds = divmod(remaining, 60)
+    return f"Retry in {minutes}:{seconds:02d}" if remaining else ""
 
 
 def main():
@@ -101,6 +108,7 @@ def main():
     due = 0
     cooldown = 0
     force = False
+    refresh = ""
     future = None
     previous = None
     try:
@@ -120,8 +128,11 @@ def main():
                         if a.demo
                         else pool.submit(collect, a, force)
                     )
+                    refresh = "Refreshing fresh…" if force else "Refreshing…"
                     force = False
                 if future and future.done():
+                    refresh = ""
+                    cooldown = 0
                     try:
                         snap = future.result()
                         history.add(snap.stamp, snap)
@@ -129,7 +140,9 @@ def main():
                     except Exception as exc:
                         if isinstance(exc, GitHubCooldown):
                             cooldown = now + exc.delay
-                        error = str(exc)
+                            error = f"GitHub HTTP {exc.status}"
+                        else:
+                            error = str(exc)
                         history.add(time.time(), None)
                     future = None
                     due = (
@@ -145,9 +158,19 @@ def main():
                         )
                     )
 
-                frame = (console.size, repr(view), snap.stamp, error, int(time.time()))
+                activity = refresh or (retry_status(due, now) if error else "")
+                frame = (
+                    console.size,
+                    repr(view),
+                    snap.stamp,
+                    error,
+                    activity,
+                    int(time.time()),
+                )
                 if frame != previous:
-                    panel = render(a, view, snap, history.points, *console.size, error)
+                    panel = render(
+                        a, view, snap, history.points, *console.size, error, activity
+                    )
                     live.update(panel, refresh=True)
                     if graphics:
                         graphics.show()
@@ -159,12 +182,9 @@ def main():
                     action = view.handle(key, snap, console.height)
                     if action == "q":
                         return
-                    if action == "r":
-                        if now < cooldown:
-                            view.message = f"Retry in {int(cooldown - now) + 1}s"
-                        elif not future:
-                            due = 0
-                            force = True
+                    if action == "r" and now >= cooldown and not future:
+                        due = 0
+                        force = True
     finally:
         if graphics:
             graphics.clear()

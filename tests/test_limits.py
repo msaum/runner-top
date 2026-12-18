@@ -100,7 +100,7 @@ class PollTests(unittest.TestCase):
             snap = self.poll()
         self.assertIn("Job limit reached", snap.notes)
         self.assertEqual(len(snap.jobs), 125)
-        self.assertIn("PARTIAL", summary(snap, "", 100)[1].plain)
+        self.assertIn("PARTIAL", summary(snap, "", 100)[0].plain)
         self.assertLessEqual(len(self.paths), 5)
         self.assertFalse(self.args.job_cache)
 
@@ -178,5 +178,5 @@ class PollTests(unittest.TestCase):
         self.assertTrue(set(range(100)).issubset(job.id for job in snap.jobs))
         self.assertFalse(any("/10/jobs?" in path for path in self.paths))
         self.assertIn("Response byte limit reached", snap.notes)
-        self.assertIn("PARTIAL", summary(snap, "", 80)[1].plain)
+        self.assertIn("PARTIAL", summary(snap, "", 80)[0].plain)
         self.assertFalse(any(key[1] == 0 for key in self.args.job_cache))

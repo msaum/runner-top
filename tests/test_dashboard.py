@@ -263,18 +263,18 @@ class DashboardTests(unittest.TestCase):
             for label in ["1/10 failed", "4 queued", "oldest 1:56", "5 running"]:
                 self.assertIn(label, headline.plain)
             self.assertIn("STALE", status.plain)
-            self.assertIn("PARTIAL", status.plain)
+            self.assertTrue(headline.plain.startswith("PARTIAL*"))
 
     def test_warnings_do_not_highlight_coverage(self):
         from runner_top.dashboard import summary
 
         snap = demo(0)
         snap.notes = ["Incomplete"]
-        status = summary(snap, "Unavailable", 56)[1]
+        headline, status, *_ = summary(snap, "Unavailable", 56)
         console = Console()
-        for word in ["STALE", "PARTIAL*"]:
+        for word, line in [("STALE", status), ("PARTIAL*", headline)]:
             self.assertTrue(
-                status.get_style_at_offset(console, status.plain.index(word)).bold
+                line.get_style_at_offset(console, line.plain.index(word)).bold
             )
         for word in ["ago", "runs"]:
             style = status.get_style_at_offset(console, status.plain.index(word))
