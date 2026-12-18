@@ -46,7 +46,7 @@ Use `runner-top -R OWNER/REPO` to skip the picker. For `--once`, `--png` and non
 ## Usage
 
 * Run `runner-top --demo` for offline data, `--once` for a text snapshot, or `--png charts.png` to export charts.
-* Kitty graphics are detected automatically. Pixel charts require DejaVu Sans Mono. Use `--kitty` to force graphics or `--text` for terminal charts.
+* Kitty graphics are detected automatically. Kitty charts and PNG exports use a bundled font on macOS and Linux. Use `--kitty` to force graphics or `--text` for terminal charts.
 
 | Key | Action |
 | --- | --- |
@@ -91,4 +91,4 @@ Run `python3 -m unittest discover` for the offline tests. Use a synthetic previe
 
 ## License
 
-[BSD 3-Clause](LICENSE).
+[BSD 3-Clause](LICENSE). The bundled [DejaVu Sans Mono 2.37](https://github.com/dejavu-fonts/dejavu-fonts/releases/tag/version_2_37) font has its [own license](runner_top/fonts/LICENSE-DejaVu.txt).

@@ -72,7 +72,9 @@ def main():
             graphics = Graphics()
         except (ImportError, OSError) as exc:
             if a.png or a.kitty:
-                p.error(f"Graphics require Pillow and DejaVu Sans Mono ({exc})")
+                p.error(
+                    f"Cannot load graphics ({exc}). Rerun ./install.sh or use --text."
+                )
     a.graphics = graphics
     history = History(5 if a.demo else 30)
     view = View()

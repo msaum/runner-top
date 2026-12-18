@@ -8,6 +8,7 @@ import termios
 import time
 import tty
 from functools import lru_cache
+from pathlib import Path
 
 from rich.text import Text
 
@@ -110,7 +111,8 @@ def graphs(history, width, depth):
 
 @lru_cache(None)
 def font(size):
-    return ImageFont.truetype("DejaVuSansMono.ttf", size)
+    path = Path(__file__).with_name("fonts") / "DejaVuSansMono.ttf"
+    return ImageFont.truetype(str(path), size)
 
 
 def chart(history, cols, rows):
