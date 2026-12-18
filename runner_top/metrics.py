@@ -2,7 +2,7 @@ import math
 import time
 from collections import deque
 
-from .models import Job, Snapshot
+from .models import Job, Snapshot, Step
 
 SERIES = (
     ("Running", "", "#35e3dc"),
@@ -102,6 +102,7 @@ def demo(tick):
     now = time.time()
     jobs = []
     for i in range(5 + round(3 * math.sin(tick / 6))):
+        start = now - 60 - (tick * 5 + i * 77) % 600
         jobs.append(
             Job(
                 i,
@@ -114,11 +115,11 @@ def demo(tick):
                 i + 10,
                 "GitHub Actions" if i % 2 else "Build fleet",
                 i % 2 + 1,
-                start=now - 60 - (tick * 5 + i * 77) % 600,
+                start=start,
                 steps=(
-                    ("Checkout", "success"),
-                    ("Test", "in_progress"),
-                    ("Upload", "queued"),
+                    Step("Checkout", "success", start, start + 18),
+                    Step("Test", "in_progress", start + 18),
+                    Step("Upload", "queued"),
                 ),
             )
         )

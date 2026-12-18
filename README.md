@@ -51,9 +51,13 @@ runner-top --demo
 
 ## Reading the dashboard
 
+Press `f` to search across workflow, job, branch or PR, runner, requested labels, group, status and hosting hints. Every word must match, in any order. For example, `running linux` finds running jobs associated with Linux, and `queued build` narrows the queue to build-related jobs.
+
+Press Enter to see the selected job’s steps. Completed steps show elapsed time between start and completion. Running steps show elapsed time at the last poll. A dash means timing is unavailable or the step has not run.
+
 The top two lines describe the entire repository, even while filtering. The first line shows failures among up to 30 recently completed workflow runs, queued jobs, oldest queued age and running jobs. The longest runtime appears when space permits. Check the second line for freshness and active run coverage. Failure counts include timeouts and startup failures. Waiting and pending jobs stay separate from queued jobs.
 
-The charts share a time axis ending at the latest poll. Each column covers a fixed 30 seconds in live mode or five seconds in the demo. Charts plot the highest observed value per interval. Labels show the most recent reading. Between polls, muted marks repeat the last reading. A failed poll breaks the trend even if a retry succeeds in the same interval. A dash at the baseline means zero, a dot means missing, ! marks a failed poll and * marks a partial result. The orange chart shows the oldest queued job age. Job age uses the start time for running jobs and creation time otherwise. Queued age may include time spent waiting on dependencies. Times use M:SS or H:MM:SS as of the last successful poll.
+The charts share a time axis ending at the latest poll. Each column covers a fixed 30 seconds in live mode or five seconds in the demo. Charts plot the highest observed value per interval. Labels show the most recent reading. In compact mode, ↑ marks the peak for the visible window when space permits. Long durations may be abbreviated to hours and minutes. Between polls, muted marks repeat the last reading. A failed poll breaks the trend even if a retry succeeds in the same interval. A dash at the baseline means zero, a dot means missing, ! marks a failed poll and * marks a partial result. The orange chart shows the oldest queued job age. Job age uses the start time for running jobs and creation time otherwise. Queued age may include time spent waiting on dependencies. Times use M:SS or H:MM:SS as of the last successful poll.
 
 Automatic mode hides charts below 20 rows, uses compact charts below 30 rows and keeps larger charts near one third of the screen. Narrow screens prioritize workflow names. Press Enter for the runner and current step. If a job disappears during inspection, its last details stay available until you exit.
 
@@ -63,7 +67,9 @@ Press `x` to inspect failures by outcome, time since the last workflow update, r
 
 The selection follows the job ID across refreshes. If the job leaves the list, the cursor stays at the same position or the last available row. Open details to compare them with the assigned runner and group. A self-hosted label describes a request. A question mark indicates a hosting guess based on a conventional label or group name. Custom groups can be ambiguous. The dashboard cannot reliably identify the physical host, cloud provider, idle capacity or utilization. It never fetches logs.
 
-Polling waits at least 30 seconds after each collection, increasing to four seconds per active run up to 240 seconds. Up to 60 runs are sampled, prioritizing running workflows, with up to 1,000 jobs per run. Short jobs can be missed. When a status request fails, the dashboard flags the missing status and shows jobs from successful requests. If every status request fails, the dashboard preserves the last snapshot and marks it stale. Quitting cancels outstanding dashboard requests.
+Normal polling waits at least 30 seconds after each collection, increasing to four seconds per active run up to 240 seconds. To reduce API traffic, complete job lists can be reused for up to 75 seconds when a run’s update timestamp, attempt and status stay unchanged. The status line reports how many runs used cached data. Step and job states can lag during that interval. Press `r` to request fresh job lists. GitHub cooldowns also apply to manual refresh.
+
+Up to 60 runs are sampled, prioritizing running workflows, with up to 1,000 jobs per run. Short jobs can be missed. When a status request fails, the dashboard flags the missing status and shows jobs from successful requests. If every status request fails, the dashboard preserves the last snapshot and marks it stale. Quitting cancels outstanding dashboard requests.
 
 ## Development
 

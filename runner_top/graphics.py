@@ -48,6 +48,34 @@ def graphs(history, width, depth):
                 caption[: gutter - 1].ljust(gutter - 1),
                 "bold " + color if row == 1 else "dim",
             )
+            if depth == 1 and peak is not None:
+                now, high = fmt(current) + marker, fmt(peak)
+                choices = [
+                    (f"{name} {now}", " ↑" + high)
+                    for name in (label, ("Run", "Q", "Age")[i], label[0])
+                ]
+                choices.append((label[0] + " " + now, "↑" + high))
+                if i == 2:
+
+                    def short_age(value):
+                        if value is None:
+                            return "—"
+                        minutes = int(value)
+                        return (
+                            f"{minutes // 60}h{minutes % 60:02}m"
+                            if minutes >= 60
+                            else f"{minutes}m"
+                        )
+
+                    choices.append(
+                        ("O " + short_age(current) + marker, "↑" + short_age(peak))
+                    )
+                for base, suffix in choices:
+                    if len(base + suffix) < gutter:
+                        line = Text(base, "bold " + color) + Text(
+                            suffix.ljust(gutter - 1 - len(base)), "dim"
+                        )
+                        break
             line.append("│", "dim")
             for col in range(span):
                 age = span - 1 - col
@@ -119,7 +147,28 @@ def chart(history, cols, rows):
             return metric_value(i, v)
 
         d.rectangle((0, y + 4, 3, y + band - 4), fill=color)
-        d.text((12, y + 3), label, font=font(14), fill=color)
+        label_size = 14
+        if band < 62 and peak is not None:
+            suffix = "↑" + fmt(peak)
+            if margin < 120:
+                label = ("Run", "Q", "Age")[i]
+            label_size = next(
+                (
+                    size
+                    for size in range(14, 8, -1)
+                    if font(size).getlength(label + " " + suffix) <= margin - 17
+                ),
+                9,
+            )
+            if font(label_size).getlength(label + " " + suffix) <= margin - 17:
+                d.text(
+                    (margin - 5, y + 3),
+                    suffix,
+                    font=font(label_size),
+                    fill=muted,
+                    anchor="ra",
+                )
+        d.text((12, y + 3), label, font=font(label_size), fill=color)
         size = 20 if margin > 100 and band >= 60 else 14
         d.text(
             (11, y + max(28, band // 2)),

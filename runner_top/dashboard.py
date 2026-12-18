@@ -92,23 +92,23 @@ class View:
 
     def rows(self, snap):
         groups = defaultdict(list)
+        terms = self.query.casefold().split()
         for j in snap.jobs:
-            if (
-                self.query.casefold()
-                not in " ".join(
-                    (
-                        j.workflow,
-                        j.name,
-                        j.ref,
-                        j.runner,
-                        j.target,
-                        j.group,
-                        j.state,
-                        hosting(j),
-                    )
-                ).casefold()
-            ):
-                continue
+            if terms:
+                fields = (
+                    j.workflow,
+                    j.name,
+                    j.ref,
+                    j.runner,
+                    j.target,
+                    j.group,
+                    j.state,
+                    "running" if j.state == "in_progress" else "",
+                    hosting(j),
+                )
+                haystack = " ".join(fields).casefold()
+                if not all(term in haystack for term in terms):
+                    continue
             groups[getattr(j, GROUPS[self.group]) or "Unassigned"].append(j)
 
         def key(j):
@@ -236,7 +236,7 @@ class View:
 
 def details(j, stamp):
     lines = [Text(clean(f"{j.workflow} / {j.name}  •  {j.ref}"), "bold")]
-    step = next((n for n, status in j.steps if status == "in_progress"), None)
+    step = next((s.name for s in j.steps if s.status == "in_progress"), None)
     lines.append(
         Text(
             clean(
@@ -252,15 +252,20 @@ def details(j, stamp):
         ("Hosting", hosting(j)),
     ]:
         lines.append(Text(f"{label:11}", "dim") + Text(clean(value or "—")))
-    for name, status in j.steps:
+    if j.steps:
+        lines.append(Text("STEP STATE        TIME  NAME", "dim"))
+    for item in j.steps:
+        status = item.status
+        label = "running" if status == "in_progress" else status
         lines.append(
             Text(
-                f"{status:14}",
+                f"{label:14}",
                 {"failure": "red", "success": "green", "in_progress": RUN}.get(
                     status, "dim"
                 ),
             )
-            + Text(clean(name))
+            + Text(f"{duration(item.elapsed(stamp)):>8}  ")
+            + Text(clean(item.name))
         )
     lines.extend(
         [
@@ -293,6 +298,8 @@ def summary(snap, error, w):
     if partial:
         status.append("  PARTIAL*", "bold yellow")
     status.append(f"  {snap.fetched}/{snap.runs} runs", "dim")
+    if snap.cached_runs:
+        status.append(f"  {snap.cached_runs} cached", "dim")
     n = len(failures(snap))
     ratio = f"{n}/{len(snap.done)}" if snap.done else "—"
     wait = duration(oldest(snap, "queued")) if counts["queued"] else "—"

@@ -13,7 +13,7 @@ from rich.console import Console
 from rich.live import Live
 
 from .dashboard import View, render
-from .github import collect, discover_repo, request_session
+from .github import GitHubCooldown, collect, discover_repo, request_session
 from .graphics import Graphics, Image, font, supports_kitty
 from .keys import read_key
 from .metrics import History, demo
@@ -92,6 +92,8 @@ def main():
         return
     old = termios.tcgetattr(sys.stdin)
     due = 0
+    cooldown = 0
+    force = False
     future = None
     previous = None
     try:
@@ -109,23 +111,31 @@ def main():
                     future = (
                         pool.submit(demo, int((time.time() - start) // 5))
                         if a.demo
-                        else pool.submit(collect, a)
+                        else pool.submit(collect, a, force)
                     )
+                    force = False
                 if future and future.done():
                     try:
                         snap = future.result()
                         history.add(snap.stamp, snap)
                         error = ""
                     except Exception as exc:
+                        if isinstance(exc, GitHubCooldown):
+                            cooldown = now + exc.delay
                         error = str(exc)
                         history.add(time.time(), None)
                     future = None
-                    due = now + (
-                        5
-                        if a.demo
-                        else 60
-                        if error
-                        else max(30, 4 * min(snap.runs, 60))
+                    due = (
+                        cooldown
+                        if cooldown > now
+                        else now
+                        + (
+                            5
+                            if a.demo
+                            else 60
+                            if error
+                            else max(30, 4 * min(snap.runs, 60))
+                        )
                     )
 
                 frame = (console.size, repr(view), snap.stamp, error, int(time.time()))
@@ -143,7 +153,11 @@ def main():
                     if action == "q":
                         return
                     if action == "r":
-                        due = 0
+                        if now < cooldown:
+                            view.message = f"Retry in {int(cooldown - now) + 1}s"
+                        elif not future:
+                            due = 0
+                            force = True
     finally:
         if graphics:
             graphics.clear()

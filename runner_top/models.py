@@ -2,6 +2,24 @@ import time
 from dataclasses import dataclass, field
 
 
+@dataclass(frozen=True)
+class Step:
+    name: str
+    status: str
+    start: float | None = None
+    end: float | None = None
+
+    def elapsed(self, stamp):
+        end = stamp if self.status == "in_progress" else self.end
+        if (
+            self.start is None
+            or end is None
+            or self.status in ("queued", "pending", "skipped")
+        ):
+            return None
+        return max(0, int(end - self.start))
+
+
 @dataclass
 class Job:
     id: int
@@ -17,7 +35,7 @@ class Job:
     created: float | None = None
     start: float | None = None
     url: str = ""
-    steps: tuple[tuple[str, str], ...] = ()
+    steps: tuple[Step, ...] = ()
 
     @property
     def target(self):
@@ -36,3 +54,4 @@ class Snapshot:
     fetched: int = 0
     notes: list[str] = field(default_factory=list)
     stamp: float = field(default_factory=time.time)
+    cached_runs: int = 0

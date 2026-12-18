@@ -1,12 +1,14 @@
 import json
 import re
 import subprocess
+import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime
+from email.parser import Parser
 from threading import Event, Lock, local
 
-from .models import Job, Snapshot
+from .models import Job, Snapshot, Step
 
 
 class RequestGroup:
@@ -45,6 +47,71 @@ def request_session(group=None):
             del _worker.requests
 
 
+class GitHubCooldown(RuntimeError):
+    def __init__(self, status, delay):
+        self.status = status
+        self.delay = delay
+        super().__init__(f"GitHub HTTP {status} • retry after {delay}s")
+
+
+def parse_response(stdout, stderr, code):
+    headers, _, body = stdout.replace("\r\n", "\n").partition("\n\n")
+    match = re.match(r"HTTP/[^ ]+ (\d+)", headers)
+    if match and match[1] in ("403", "429"):
+        fields = Parser().parsestr(headers.partition("\n")[2])
+        retry = fields.get("Retry-After", "").strip()
+        reset = fields.get("X-RateLimit-Reset", "").strip()
+        remaining = fields.get("X-RateLimit-Remaining", "").strip()
+        if (
+            match[1] == "403"
+            and not getattr(_worker, "guard", None)
+            and not retry
+            and remaining != "0"
+            and "rate limit" not in stderr.lower()
+        ):
+            raise RuntimeError("HTTP 403: GitHub access denied")
+        delay = 60
+        if retry.isdecimal():
+            delay = max(1, int(retry))
+        elif reset.isdecimal() and remaining in ("", "0"):
+            delay = max(1, int(reset) - int(time.time()))
+        raise GitHubCooldown(match[1], delay)
+    if code:
+        raise RuntimeError((stderr.strip() or "command failed").splitlines()[-1][:180])
+    return body if match else stdout
+
+
+class PollGuard:
+    """Share one cooldown across this poll's workers, including paginated calls."""
+
+    def __init__(self):
+        self.lock = Lock()
+        self.error = None
+
+    @contextmanager
+    def workers(self):
+        # Wait for requests already in flight before choosing the longest delay.
+        try:
+            with ThreadPoolExecutor(4, initializer=self.attach) as pool:
+                yield pool
+        except GitHubCooldown:
+            self.check()
+            raise
+
+    def attach(self):
+        _worker.guard = self
+
+    def check(self):
+        with self.lock:
+            if self.error:
+                raise GitHubCooldown(self.error.status, self.error.delay)
+
+    def pause(self, error):
+        with self.lock:
+            if self.error is None or self.error.delay < error.delay:
+                self.error = error
+
+
 def run(*args):
     requests = getattr(_worker, "requests", _dashboard)
     with requests.lock:
@@ -56,11 +123,7 @@ def run(*args):
         requests.children.add(child)
     try:
         stdout, stderr = child.communicate(timeout=15)
-        if child.returncode:
-            raise RuntimeError(
-                (stderr.strip() or "command failed").splitlines()[-1][:180]
-            )
-        return stdout
+        return parse_response(stdout, stderr, child.returncode)
     finally:
         if child.poll() is None:
             child.kill()
@@ -70,7 +133,17 @@ def run(*args):
 
 
 def api(path):
-    return json.loads(run("gh", "api", "--hostname", "github.com", path))
+    guard = getattr(_worker, "guard", None)
+    if guard:
+        guard.check()
+    try:
+        return json.loads(
+            run("gh", "api", "--include", "--hostname", "github.com", path)
+        )
+    except GitHubCooldown as exc:
+        if guard:
+            guard.pause(exc)
+        raise
 
 
 def repo_page(page):
@@ -98,6 +171,8 @@ def discover_repo():
                     if number * 100 >= result["total_count"]:
                         break
                     number += 1
+            except GitHubCooldown:
+                raise
             except RuntimeError as error:
                 if "rate limit" in str(error).lower() or not re.search(
                     r"HTTP (403|404)", str(error)
@@ -133,8 +208,8 @@ def job_info(workflow, job):
     if merge:
         ref = f"PR #{merge[1]}"
 
-    def timestamp(key):
-        value = job.get(key)
+    def timestamp(key, source=job):
+        value = source.get(key)
         return (
             datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
             if value
@@ -156,18 +231,27 @@ def job_info(workflow, job):
         start=timestamp("started_at"),
         url=job.get("html_url", ""),
         steps=tuple(
-            (s["name"], s.get("conclusion") or s["status"])
+            Step(
+                s["name"],
+                s.get("conclusion") or s["status"],
+                timestamp("started_at", s),
+                timestamp("completed_at", s),
+            )
             for s in job.get("steps") or []
         ),
     )
 
 
-def collect(a):
+def collect(a, force=False):
     root = f"repos/{a.repo}/actions/runs"
     active = {}
     notes = []
     jobs = {}
-    with ThreadPoolExecutor(4) as workers:
+    guard = PollGuard()
+    cache = {} if force else getattr(a, "job_cache", {})
+    fresh = {}
+    reused = 0
+    with guard.workers() as workers:
         lists = {
             status: workers.submit(pages, root + "?status=" + status, "workflow_runs")
             for status in ("in_progress", "queued", "waiting", "pending")
@@ -177,6 +261,8 @@ def collect(a):
         for status, task in lists.items():
             try:
                 runs, partial = task.result()
+            except GitHubCooldown:
+                raise
             except (
                 RuntimeError,
                 OSError,
@@ -200,29 +286,60 @@ def collect(a):
             notes.insert(0, "Missing " + " • ".join(missing))
         try:
             done = recent.result()["workflow_runs"]
+        except GitHubCooldown:
+            raise
         except Exception:
             done = []
             notes.append("Recent outcomes unavailable")
         fetched = 0
         if len(active) > 60:
             notes.append("Showing 60 active runs")
-        tasks = [
-            (r, workers.submit(pages, f"{root}/{r['id']}/jobs", "jobs"))
-            for r in list(active.values())[:60]
-        ]
-        for workflow, task in tasks:
+        tasks = []
+        for workflow in list(active.values())[:60]:
+            guard.check()
+            key = (
+                a.repo,
+                workflow["id"],
+                workflow.get("updated_at"),
+                workflow.get("status"),
+                workflow.get("run_attempt"),
+            )
+            cached = cache.get(key)
+            if cached and time.monotonic() - cached[0] < 75:
+                fresh[key] = cached
+                reused += 1
+                jobs.update(cached[1])
+                fetched += 1
+                continue
+            task = workers.submit(pages, f"{root}/{workflow['id']}/jobs", "jobs")
+            tasks.append((workflow, key, task))
+        for workflow, key, task in tasks:
             try:
                 rows, partial = task.result()
+                parsed = {
+                    j["id"]: job_info(workflow, j)
+                    for j in rows
+                    if j["status"] != "completed"
+                }
                 fetched += 1
+                jobs.update(parsed)
                 if partial:
                     notes.append("Incomplete job list")
-                for j in rows:
-                    if j["status"] != "completed":
-                        jobs[j["id"]] = job_info(workflow, j)
+                elif key[2]:
+                    fresh[key] = (time.monotonic(), parsed)
+            except GitHubCooldown:
+                raise
             except Exception as exc:
                 notes.append(str(exc))
+    # Evict runs that left the active list, and never renew an entry on cache hits.
+    a.job_cache = fresh
     if active and not fetched:
         raise RuntimeError(notes[-1])
     return Snapshot(
-        list(jobs.values()), done, len(active), fetched, list(dict.fromkeys(notes))
+        list(jobs.values()),
+        done,
+        len(active),
+        fetched,
+        list(dict.fromkeys(notes)),
+        cached_runs=reused,
     )
