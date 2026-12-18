@@ -31,7 +31,29 @@ runner-top --demo
 
 * Run `runner-top --demo` for offline data, `--once` for a text snapshot, or `--png charts.png` to export charts.
 * Kitty graphics are detected automatically. Use `--kitty` to force graphics or `--text` for terminal charts.
-* Scroll with arrows or j/k, refresh with r, quit with q. A running GitHub request may take time to finish.
-* Charts show running jobs, queued jobs and longest active runtime in minutes. Rows show elapsed runtime, assigned runner, PR or branch, workflow and job. Grouping uses the GitHub runner group when available and requested labels otherwise. Waiting and pending jobs are shown separately from the queue.
-* Results include all runner types in the repository. GitHub cannot establish the physical host, cloud placement, idle inventory or resource usage from these endpoints.
-* Charts sample the latest snapshot every five seconds. GitHub polls start at least 30 seconds after the previous poll completes, increasing to four seconds per active workflow run when busy. The dashboard fetches up to 60 active runs and 1,000 jobs per run. Yellow indicates partial or unavailable data. Short jobs between polls may be missed. The results summary covers up to 30 recently completed workflow runs.
+
+| Key | Action |
+| --- | --- |
+| ↑ / ↓ or j / k | Select a job or scroll through details |
+| Enter | Inspect the selected job, its assignment, steps and GitHub link |
+| o | Open the selected job in your browser |
+| g | Group by requested labels, assigned group or workflow |
+| s | Sort by age, state or name within each group |
+| f | Filter the list as you type. Enter applies and Esc clears |
+| c | Cycle compact, full and hidden charts |
+| ? | Show controls and recent failed workflows |
+| r / q | Refresh / quit |
+
+## Reading the dashboard
+
+The top two lines describe the entire repository, even while filtering. They show job states, time since the last update, active workflow runs fetched versus known, longest runtime, oldest queued job age and failures among up to 30 recently completed workflow runs. Failure counts include timeouts and startup failures. Waiting and pending jobs stay separate from queued jobs.
+
+The charts share a time axis ending at the latest poll. Each position covers five seconds. Gaps between polls are unobserved. The orange chart shows the oldest queued job in minutes. Job age uses the start time for running jobs and creation time otherwise. Queued age may include time spent waiting on dependencies. Times in the table are minutes and seconds as of the last successful poll.
+
+The initial grouping uses requested labels. Open details to compare them with the assigned runner and group. A self-hosted label describes a request. A question mark indicates a hosting guess based on a conventional label or group name. Custom groups can be ambiguous. The dashboard cannot reliably identify the physical host, cloud provider, idle capacity or utilization. It never fetches logs.
+
+Polling waits at least 30 seconds after each collection, increasing to four seconds per active run up to 240 seconds. Up to 60 runs are sampled, prioritizing running workflows, with up to 1,000 jobs per run. Short jobs can be missed. Partial results are flagged. A failed refresh preserves the last snapshot and marks it stale. Quitting may wait for outstanding requests.
+
+## Development
+
+Run `python3 -m unittest discover` for the offline tests. Use a synthetic preview for documentation with `runner-top --demo --png preview.png`.

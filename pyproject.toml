@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=65"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "runner-top"
+version = "0.2.0"
+description = "GitHub Actions terminal dashboard"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["rich>=12"]
+
+[project.optional-dependencies]
+graphics = ["Pillow>=9.1"]
+
+[project.scripts]
+runner-top = "runner_top.cli:main"
+
+[tool.setuptools]
+packages = ["runner_top"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]

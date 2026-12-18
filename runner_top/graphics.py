@@ -1,0 +1,255 @@
+import base64
+import io
+import os
+import re
+import select
+import sys
+import termios
+import time
+import tty
+from functools import lru_cache
+
+from rich.text import Text
+
+from .metrics import SERIES, series
+
+try:
+    from PIL import Image, ImageDraw, ImageFont
+except ImportError:
+    Image = None
+
+
+def graphs(history, width, height):
+    depth = max(1, min(6, (height - 10) // 3))
+    gutter = 18 if width >= 60 else 13
+    span = max(1, min(720, width - 4 - gutter))
+    window = list(history)[-span:]
+    step = 12 if span <= 120 else 24 if span <= 240 else 60
+    axis = [" "] * span
+    for age in range(0, span, step):
+        label = "last" if not age else f"−{age // 12}m"
+        end = span - age
+        if end >= len(label):
+            axis[end - len(label) : end] = label
+    lines = []
+    for i, (label, unit, color) in enumerate(SERIES):
+        samples = series(window, i)
+        peak = max((v for v, _ in samples if v is not None), default=None)
+
+        def fmt(v):
+            return "—" if v is None else str(v) if i < 2 else f"{v:.1f}"
+
+        current, partial = samples[-1]
+        heading = f"{label} {fmt(current)}{unit if current is not None else ''}"
+        if partial:
+            heading += "*"
+        for row in range(1, depth + 1):
+            caption = heading if row == 1 else f"peak {fmt(peak)}" if row == 2 else ""
+            line = Text(
+                caption[: gutter - 1].ljust(gutter - 1),
+                "bold " + color if row == 1 else "dim",
+            )
+            line.append("│", "dim")
+            for col in range(span):
+                age = span - 1 - col
+                grid = "┊" if age and age % step == 0 else " "
+                if age >= len(samples):
+                    line.append(grid, "bright_black")
+                    continue
+                value, missing = samples[-1 - age]
+                level = max(1, round(value * 8 * depth / peak)) if value else 0
+                block = " ▁▂▃▄▅▆▇█"[max(0, min(8, level - 8 * (depth - row)))]
+                if row == depth and not value:
+                    block = "·" if value is None else "─"
+                if block == " ":
+                    line.append(grid, "bright_black")
+                else:
+                    line.append(block, "yellow" if missing else color)
+            lines.append(line)
+    lines.append(Text("5s/grid".ljust(gutter - 1) + "└" + "".join(axis), "dim"))
+    return lines
+
+
+@lru_cache(None)
+def font(size):
+    return ImageFont.truetype("DejaVuSansMono.ttf", size)
+
+
+def chart(history, cols, rows):
+    width, height = cols * 12, rows * 24
+    img = Image.new("RGB", (width, height), "#091422")
+    d = ImageDraw.Draw(img)
+    margin = 142 if cols >= 60 else 90
+    right = width - 24
+    count = min(720, max(12, (right - margin) // 8))
+    data = list(history)[-count:]
+
+    def x(age):
+        return right - round(age * (right - margin) / (count - 1))
+
+    band = (height - 22) // 3
+    ticks = next(
+        n for n in [12, 24, 36, 60, 120] if n * (right - margin) / (count - 1) >= 76
+    )
+    ink = "#e2efff"
+    muted = "#819bb6"
+    amber = "#ffbf57"
+    for i, (label, unit, color) in enumerate(SERIES):
+        y = i * band
+        top = y + 8
+        base = y + band - 8
+        rgb = bytes.fromhex(color[1:])
+        current, partial = data[-1]
+        vals = [v for v, _ in series(data, i)]
+        peak = max((v for v in vals if v is not None), default=None)
+
+        def fmt(v):
+            return "—" if v is None else str(v) if i < 2 else f"{v:.1f}"
+
+        d.rectangle((0, y + 4, 3, y + band - 4), fill=color)
+        d.text((12, y + 3), label, font=font(14), fill=color)
+        size = 20 if margin > 100 and band >= 60 else 14
+        d.text(
+            (11, y + max(28, band // 2)),
+            fmt(current[i]) + ("*" if partial else ""),
+            font=font(size),
+            fill=ink,
+            anchor="lm",
+        )
+        if unit:
+            d.text(
+                (margin - 10, y + 3),
+                unit.strip(),
+                font=font(12),
+                fill=muted,
+                anchor="rt",
+            )
+        if band >= 62:
+            d.text((12, base - 8), "peak " + fmt(peak), font=font(13), fill=muted)
+        for j in range(3):
+            gy = top + (base - top) * j // 2
+            d.line((margin, gy, right, gy), fill="#192f44")
+        for age in range(0, count, ticks):
+            px = x(age)
+            d.line((px, top, px, base), fill="#284159")
+            if i == 2:
+                d.text(
+                    (px, height - 12),
+                    f"−{age // 12}m" if age else "last",
+                    anchor="mm",
+                    font=font(13),
+                    fill=muted,
+                )
+        mask = Image.new("L", img.size)
+        m = ImageDraw.Draw(mask)
+        segments = []
+        prev = None
+        for idx, v in enumerate(vals):
+            if v is None:
+                prev = None
+                continue
+            point = (
+                x(len(vals) - 1 - idx),
+                base - round(v / (peak or 1) * (base - top)),
+            )
+            if prev:
+                m.polygon([prev, point, (point[0], base), (prev[0], base)], fill=255)
+                segments.append((prev, point, amber if data[idx][1] else color))
+            else:
+                d.ellipse(
+                    (point[0] - 2, point[1] - 2, point[0] + 2, point[1] + 2),
+                    fill=amber if data[idx][1] else color,
+                )
+            if not prev:
+                m.rectangle((point[0] - 4, point[1], point[0], base), fill=255)
+            prev = point
+        tint = Image.new("RGB", img.size)
+        brush = ImageDraw.Draw(tint)
+        for py in range(top, base + 1):
+            alpha = 0.06 + 0.48 * (base - py) / (base - top)
+            brush.line(
+                (margin, py, right, py),
+                fill=tuple(
+                    round(a * alpha + b * (1 - alpha)) for a, b in zip(rgb, (9, 20, 34))
+                ),
+            )
+        img.paste(tint, mask=mask)
+        for p, q, c in segments:
+            d.line((p, q), fill=c, width=3)
+        if prev:
+            px, py = prev
+            d.ellipse(
+                (px - 5, py - 5, px + 5, py + 5), fill=amber if partial else color
+            )
+            d.ellipse((px - 2, py - 2, px + 2, py + 2), fill=ink)
+    return img.resize((width * 3 // 4, height * 3 // 4), Image.Resampling.LANCZOS)
+
+
+class Graphics:
+    def __init__(self):
+        self.key = None
+        self.payload = ""
+        self.ident = os.getpid()
+
+    def prepare(self, history, width, height, path):
+        cols = max(20, width - 4)
+        rows = max(6, min(24, height // 2))
+        key = (cols, rows, tuple(history))
+        if key != self.key:
+            self.key = key
+            img = chart(history, cols, rows)
+            if path:
+                img.save(path, "PNG")
+                return [Text("Charts saved to " + path)]
+            buf = io.BytesIO()
+            img.save(buf, format="PNG", compress_level=2)
+            encoded = base64.b64encode(buf.getvalue()).decode()
+            frames = []
+            for j in range(0, len(encoded), 4096):
+                header = (
+                    f"a=T,f=100,i={self.ident},p=1,c={cols},r={rows},C=1,q=2,"
+                    if j == 0
+                    else "q=2,"
+                )
+                frames.append(
+                    f"\033_G{header}m={int(j + 4096 < len(encoded))};{encoded[j : j + 4096]}\033\\"
+                )
+            self.payload = "".join(frames)
+            self.pending = True
+        return [Text("") for _ in range(rows)]
+
+    def show(self):
+        if self.payload and self.pending:
+            self.pending = False
+            sys.stdout.write("\0337\033[4;3H" + self.payload + "\0338")
+            sys.stdout.flush()
+
+    def clear(self):
+        self.key = None
+        self.payload = ""
+        sys.stdout.write(f"\033_Ga=d,d=I,i={self.ident},q=2;\033\\")
+        sys.stdout.flush()
+
+
+def supports_kitty():
+    """Ask the active terminal, including any multiplexer, for direct RGB support."""
+    old = termios.tcgetattr(sys.stdin)
+    try:
+        tty.setcbreak(sys.stdin, termios.TCSANOW)
+        sys.stdout.write("\033_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\033\\\033[c")
+        sys.stdout.flush()
+        deadline = time.monotonic() + 0.45
+        reply = b""
+        while len(reply) < 4096:
+            wait = deadline - time.monotonic()
+            if wait <= 0 or not select.select([sys.stdin], [], [], wait)[0]:
+                break
+            chunk = os.read(0, 512)
+            if not chunk:
+                break
+            reply += chunk
+            if re.search(rb"\x1b\[\?[0-9;]*c", reply):
+                break
+        return bool(re.search(rb"\x1b_Gi=31(?:,[^;]*)?;OK\x1b\\", reply))
+    finally:
+        termios.tcsetattr(sys.stdin, termios.TCSANOW, old)

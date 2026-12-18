@@ -4,3 +4,8 @@ __pycache__/
 .env*
 *.png
 !preview.png
+
+.ruff_cache/
+*.egg-info/
+build/
+dist/
