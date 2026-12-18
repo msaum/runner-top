@@ -5,7 +5,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import datetime
 
-from rich.cells import cell_len, set_cell_size
+from rich.cells import cell_len, chop_cells, set_cell_size
 from rich.console import Group
 from rich.panel import Panel
 from rich.text import Text
@@ -47,7 +47,7 @@ HELP = [
     "s            Sort by age, state or name",
     "f            Filter jobs • Enter applies • Esc cancels",
     "c            Cycle compact, full and hidden charts",
-    "x            Recent failures",
+    "x            Recent failures • Enter for run details",
     "PgUp / PgDn  Move by page",
     "r            Poll GitHub",
     "?            Toggle help",
@@ -74,6 +74,7 @@ class View:
     saved_at: float = 0
     failure_index: int = 0
     failure_id: int | None = None
+    inspected_run: dict | None = None
 
     def failure_position(self, runs, delta=0):
         if not runs:
@@ -165,6 +166,8 @@ class View:
         elif key == "\x1b":
             if self.help:
                 self.help = False
+            elif self.inspected_run:
+                self.inspected_run = None
             elif self.recent:
                 self.recent = False
             elif self.details:
@@ -177,11 +180,13 @@ class View:
             self.help = False
             self.failure_index = 0
             self.failure_id = None
+            self.inspected_run = None
+            self.scroll = 0
         elif key in ("k", "j", "\x1b[A", "\x1b[B", "\x1b[5~", "\x1b[6~"):
             delta = 1 if key in ("j", "\x1b[B", "\x1b[6~") else -1
             if key.endswith("~"):
                 delta *= max(1, height // 2)
-            if self.help:
+            if self.help or self.inspected_run:
                 self.scroll = max(0, self.scroll + delta)
             elif self.recent:
                 self.failure_position(failures(snap), delta)
@@ -190,6 +195,13 @@ class View:
             elif jobs:
                 self.last_index = max(0, min(len(jobs) - 1, pos + delta))
                 self.selected = jobs[self.last_index].id
+        elif key in ("\r", "\n") and self.recent and not self.help:
+            failed = failures(snap)
+            if self.inspected_run:
+                self.inspected_run = None
+            elif failed:
+                self.inspected_run = failed[self.failure_position(failed)]
+            self.scroll = 0
         elif (
             key in ("\r", "\n")
             and not (self.help or self.recent)
@@ -210,6 +222,7 @@ class View:
         elif key == "f":
             self.original = (self.query, self.selected)
             self.editing = True
+            self.inspected_run = None
             self.details = self.help = self.recent = False
         elif key == "c":
             self.mode = {
@@ -219,7 +232,9 @@ class View:
                 "compact": "full",
             }[self.mode]
         elif key == "o" and not self.help:
-            if self.recent:
+            if self.inspected_run:
+                url = self.inspected_run.get("html_url") or ""
+            elif self.recent:
                 failed = failures(snap)
                 self.failure_position(failed)
                 url = (
@@ -317,7 +332,8 @@ def summary(snap, error, w):
     if snap.cached_runs:
         status.append(f"  {snap.cached_runs} cached", "dim")
     n = len(failures(snap))
-    ratio = f"{n}/{len(snap.done)}" if snap.done else "—"
+    decided = n + sum(run.get("conclusion") == "success" for run in snap.done)
+    ratio = f"{n}/{decided}" if decided else "—"
     wait = age_label(snap.jobs, "queued", snap.stamp)
     metrics = [
         (ratio, "failed", "red" if n else "default"),
@@ -344,8 +360,9 @@ def summary(snap, error, w):
         summary = headline(["fail", "Q", "age", "run"])
     if partial:
         status.append("  Observed", "dim")
-    if status.cell_len + 13 <= w:
-        status.append("  x failures", "dim")
+    shortcut = "  [x] failures"
+    if status.cell_len + len(shortcut) <= w:
+        status.append(shortcut, "dim")
     extra = "  ".join(f"{counts[k]} {k}" for k in ("waiting", "pending") if counts[k])
     longest = "longest " + age_label(snap.jobs, "in_progress", snap.stamp)
     if counts["in_progress"] and summary.cell_len + len(longest) + 2 <= w:
@@ -451,6 +468,23 @@ def table(v, groups, selected, snap, w, once):
     return header, lines, focus, headings
 
 
+def failure_summary(run, width, expanded=False):
+    lines = []
+    fields = [
+        ("Workflow", "name"),
+        ("Branch", "head_branch"),
+        ("Title", "display_title"),
+    ]
+    if expanded:
+        fields.extend([("Updated", "updated_at"), ("Link", "html_url")])
+    for label, field in fields:
+        value = clean(run.get(field) or "—")
+        for i, part in enumerate(chop_cells(value, width - 9)):
+            prefix = "" if i else label
+            lines.append(Text(f"{prefix:9}", "dim") + Text(part))
+    return lines
+
+
 def failure_table(runs, stamp, width, focus=None):
     """Use the completed-run payload; age is relative to the poll."""
     outcome_width = max(9, max((len(r["conclusion"]) for r in runs), default=0))
@@ -459,22 +493,25 @@ def failure_table(runs, stamp, width, focus=None):
     )
     age_width = 8
     remaining = width - 2 - outcome_width - number_width - age_width - 5
-    flow_width = min(24, max(5, remaining // 3))
+    compact = remaining < 24
+    # Dropping branch and title also frees the two column separators.
+    flow_width = max(1, remaining + 2) if compact else min(24, remaining // 3)
     branch_width = min(18, max(4, remaining // 4))
     title_width = max(1, remaining - flow_width - branch_width)
 
     def row(outcome, age, number, name, branch, title):
-        return (
+        line = (
             cell(outcome, outcome_width)
             + Text(" " + age.rjust(age_width) + " ")
             + cell(number, number_width)
             + Text(" ")
             + cell(name, flow_width)
-            + Text(" ")
-            + cell(branch, branch_width)
-            + Text(" ")
-            + cell(title, title_width)
         )
+        if not compact:
+            line += Text(" ") + cell(branch, branch_width)
+            line += Text(" ") + cell(title, title_width)
+        line.truncate(width, overflow="ellipsis")
+        return line
 
     header = Text("  ") + row("OUTCOME", "AGE", "RUN", "WORKFLOW", "BRANCH", "TITLE")
     header.stylize("dim")
@@ -586,15 +623,34 @@ def render(a, v, snap, history, width, height, error=""):
     if v.help:
         lines = [Text(s) for s in HELP]
         footer = "↑↓ scroll  Esc back  q quit"
+    elif v.inspected_run:
+        run = v.inspected_run
+        label = f"Run #{run.get('run_number', '—')}  {run['conclusion']}"
+        if run.get("id") is not None and not any(
+            r.get("id") == run["id"] for r in failed
+        ):
+            label += "  • last known details"
+        pinned.append(Text(clean(label), "bold red"))
+        lines = failure_summary(run, w, expanded=True)
+        footer = "↑↓ scroll  o open  Esc back  q quit"
     elif v.recent:
         pinned.append(Text("Recent failed workflows", "red"))
         focus = v.failure_position(failed)
         header, lines = failure_table(failed, snap.stamp, w, focus)
         if lines:
+            # Reserve the table header and up to three rows before wrapping details.
+            room = max(0, height - len(pinned) - 4 - min(3, len(lines)))
+            context = failure_summary(failed[focus], w)
+            if len(context) > room and room:
+                context[room - 1].truncate(w - 1)
+                context[room - 1].append("…")
+            pinned.extend(context[:room])
             pinned.append(header)
         else:
             lines = [Text("No recent failures" if snap.done else "No recent results")]
-        footer = "↑↓ select  o open  Esc back  q quit"
+        footer = (
+            "↑↓ select  ↵ details  o open  Esc back" if failed else "Esc back  q quit"
+        )
     elif v.details and selected:
         lines = []
         for line in details(selected, v.saved_at):
@@ -624,7 +680,7 @@ def render(a, v, snap, history, width, height, error=""):
             failure_header, failure_rows = failure_table(failed[:5], snap.stamp, w)
             lines.extend([failure_header, *failure_rows])
     limit = max(1, height - 3 - len(pinned))
-    if v.help or (v.details and not v.recent):
+    if v.help or v.inspected_run or (v.details and not v.recent):
         v.scroll = min(v.scroll, max(0, len(lines) - limit))
     else:
         v.scroll = max(0, min(len(lines) - limit, focus - limit // 2))

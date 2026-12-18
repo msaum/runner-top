@@ -57,7 +57,7 @@ Use `runner-top -R OWNER/REPO` to skip the picker. For `--once`, `--png` and non
 | s | Sort by age, state or name. Age also puts the oldest group first. |
 | f | Filter the list as you type. Enter applies, Ctrl-U clears, and Esc cancels edits |
 | c | Cycle compact, full and hidden charts |
-| x | Inspect recent failed workflows. Use o to open one |
+| x | List recent failures. Enter shows run details. Use o to open on GitHub |
 | PgUp / PgDn | Move through jobs or details |
 | Esc | Close the current view, then clear the filter |
 | ? | Show controls |
@@ -69,7 +69,7 @@ Press `f` to search across workflow, job, branch or PR, runner, requested labels
 
 Long job names keep their ending so you can distinguish matrix jobs. Press Enter to see the full name and steps. The status line shows the job runtime alongside the active step and its elapsed time. Completed steps show elapsed time between start and completion. Running steps show elapsed time at the last poll. A dash means timing is unavailable or the step has not run.
 
-The top two lines describe the entire repository, even while filtering. The first line shows failures among up to 30 recently completed workflow runs, queued jobs, oldest queued age and running jobs. The longest runtime appears when space permits. If only some timestamps are available, ≥ marks the longest known age in the headline and group headers. A dash means no age is available. The chart leaves the oldest age missing when it cannot establish an exact value. Check the second line for freshness and active run coverage. Failure counts include timeouts and startup failures. Waiting and pending jobs stay separate from queued jobs.
+The top two lines describe the entire repository, even while filtering. The first line shows failures among up to 30 recently completed workflow runs, queued jobs, oldest queued age and running jobs. The longest runtime appears when space permits. If only some timestamps are available, ≥ marks the longest known age in the headline and group headers. A dash means no age is available. The chart leaves the oldest age missing when it cannot establish an exact value. Check the second line for freshness and active run coverage. The failure fraction counts failures, timeouts and startup failures against those outcomes plus successes. Cancelled, skipped and other outcomes are excluded. A dash means no run in the sample had a counted outcome. Waiting and pending jobs stay separate from queued jobs.
 
 The charts share a time axis ending at the latest poll. Each column covers a fixed 30 seconds in live mode or five seconds in the demo. Charts plot the highest observed value per interval. Labels show the most recent reading. In compact mode, ↑ marks the peak for the visible window when space permits. Long durations may be abbreviated to hours and minutes. Between polls, muted marks repeat the last reading. A failed poll breaks the trend even if a retry succeeds in the same interval. A dash at the baseline means zero, a dot means missing, ! marks a failed poll and * marks a partial result. The orange chart shows the oldest queued job age. Job age uses the start time for running jobs and creation time otherwise. Queued age may include time spent waiting on dependencies. Times use M:SS or H:MM:SS as of the last successful poll.
 
@@ -77,7 +77,7 @@ Automatic mode hides charts below 20 rows, uses compact charts below 30 rows and
 
 The initial grouping uses requested labels. Age sorting puts the group with the oldest matching job first. Ties use the group name, and groups with no known ages come last. State and name sorting list groups alphabetically. Each group shows its own queued count, oldest queued job age and running count in aligned columns. In a narrow window, Q and run abbreviate queued and running. The counts in the group headers reflect the filter. Repository totals remain unfiltered.
 
-Press `x` to inspect failures by outcome, time since the last workflow update, run number, workflow, branch and title. Ages are relative to the latest snapshot. The selected failure follows the run ID when a new failure arrives. Press `o` to open it in GitHub or Esc to return. The list settings `g`, `s` and `c` are inactive in help, details and failures views.
+Press `x` to inspect failures by outcome, time since the last workflow update, run number, workflow, branch and title. Ages are relative to the latest snapshot. The selected run’s workflow, branch and title appear above the table when space permits. Narrow tables prioritize the workflow name. Press `Enter` for scrollable details, including the update timestamp and GitHub link. Press `o` to open the run on GitHub. `Esc` returns to the list, where the selection follows the run ID as new failures arrive. The list settings `g`, `s` and `c` are inactive in help, details and failures views.
 
 The selection follows the job ID across refreshes. If the job leaves the list, the cursor stays at the same position or the last available row. Open details to compare them with the assigned runner and group. A self-hosted label describes a request. A question mark indicates a hosting guess based on a conventional label or group name. Custom groups can be ambiguous. The dashboard cannot reliably identify the physical host, cloud provider, idle capacity or utilization. It never fetches logs.
 
