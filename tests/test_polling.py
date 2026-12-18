@@ -18,12 +18,16 @@ class PollingTests(unittest.TestCase):
                 raise subprocess.TimeoutExpired("gh", 15)
             if "status=in_progress" in path:
                 return [{"id": 1, "name": "Build", "head_branch": "main"}], False
-            if key == "jobs":
-                return [
-                    dict(id=i, name="Test", status="in_progress") for i in (1, 2)
-                ], False
             return [], False
 
+        api.side_effect = lambda path: (
+            dict(
+                jobs=[dict(id=i, name="Test", status="in_progress") for i in (1, 2)],
+                total_count=2,
+            )
+            if "/jobs?" in path
+            else {"workflow_runs": []}
+        )
         pages.side_effect = response
         snap = collect(SimpleNamespace(repo="example/project"))
         self.assertEqual(len(snap.jobs), 2)

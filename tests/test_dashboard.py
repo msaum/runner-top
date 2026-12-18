@@ -53,10 +53,16 @@ class DashboardTests(unittest.TestCase):
                 return [{"id": i} for i in range(65)], False
             if "status=in_progress" in path:
                 return [{"id": 100, "name": "Build", "head_branch": "main"}], False
-            if "/100/jobs" in path:
-                return [dict(id=42, name="Test", status="in_progress")], False
             return [], False
 
+        def jobs(path):
+            if "/100/jobs?" in path:
+                return dict(
+                    jobs=[dict(id=42, name="Test", status="in_progress")], total_count=1
+                )
+            return dict(jobs=[], workflow_runs=[], total_count=0)
+
+        api.side_effect = jobs
         pages.side_effect = listing
         snap = collect(SimpleNamespace(repo="example/test"))
         self.assertEqual((snap.runs, snap.fetched), (66, 60))

@@ -4,6 +4,7 @@ import os
 import re
 import select
 import sys
+import tempfile
 import termios
 import time
 import tty
@@ -278,6 +279,24 @@ def chart(history, cols, rows):
     return img.resize((width * 3 // 4, height * 3 // 4), Image.Resampling.LANCZOS)
 
 
+def save_png(image, path):
+    """Publish a private, complete PNG without following the final path entry."""
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            dir=Path(path).parent, prefix=".runner-top-", delete=False
+        ) as output:
+            temporary = Path(output.name)
+            image.save(output, "PNG")
+        os.replace(temporary, path)
+        temporary = None
+    except OSError as exc:
+        raise OSError(f"Cannot save {path}: {exc.strerror or exc}") from exc
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
 class Graphics:
     def __init__(self):
         self.key = None
@@ -292,7 +311,7 @@ class Graphics:
             self.key = key
             img = chart(history, cols, rows)
             if path:
-                img.save(path, "PNG")
+                save_png(img, path)
                 return [Text("Charts saved to " + path)]
             buf = io.BytesIO()
             img.save(buf, format="PNG", compress_level=2)

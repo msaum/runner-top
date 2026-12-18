@@ -49,7 +49,7 @@ Use `runner-top -R OWNER/REPO` to skip the picker. For `--once`, `--png` and non
 
 ## Usage
 
-* Run `runner-top --demo` for offline data, `--once` for a text snapshot, or `--png charts.png` to export charts.
+* Run `runner-top --demo` for offline data, `--once` for a text snapshot, or `--png charts.png` to export charts. The export writes a private file (mode `0600`) and atomically replaces the destination entry, including an existing symlink. Choose a trusted directory.
 * Kitty graphics are detected automatically. Kitty charts and PNG exports use a bundled font on macOS and Linux. Use `--kitty` to force graphics or `--text` for terminal charts.
 
 | Key | Action |
@@ -87,11 +87,13 @@ The selection follows the job ID across refreshes. If the job leaves the list, t
 
 Normal polling waits at least 30 seconds after each collection, increasing to four seconds per active run up to 240 seconds. To reduce API traffic, complete job lists can be reused for up to 75 seconds when a run’s update timestamp, attempt and status stay unchanged. The status line reports how many runs used cached data. Step and job states can lag during that interval. Press `r` to request fresh job lists. GitHub cooldowns also apply to manual refresh.
 
-Up to 60 runs are sampled, prioritizing running workflows, with up to 1,000 jobs per run. Short jobs can be missed. When a status request fails, the dashboard flags the missing status and shows jobs from successful requests. If every status request fails, the dashboard preserves the last snapshot and marks it stale. Quitting cancels outstanding dashboard requests.
+Up to 60 runs are sampled, prioritizing running workflows, with up to 1,000 jobs per run. Four workers fetch job pages and keep only active job details. Each GitHub CLI response is limited to 8 MiB across both output streams. A dashboard poll allows 64 MiB in total, 5,000 active jobs and 50,000 steps. Reused job lists count against these limits using their original response size. These are data limits, not a process memory ceiling.
+
+When a limit cuts a poll short, the dashboard marks available results `PARTIAL` and explains why. Totals can undercount activity. Short jobs can be missed. When a status request fails, the dashboard flags the missing status and shows jobs from successful requests. If every status request fails, the dashboard preserves the last snapshot and marks it stale. Quitting cancels outstanding dashboard requests.
 
 ## Development
 
-Run `python3 -m unittest discover` for the offline tests. Use a synthetic preview for documentation with `runner-top --demo --png preview.png`.
+Run `python3 -m unittest discover` for the offline tests. Use `python3 -m benchmarks.poll` to measure synthetic polling and chart-free panel construction with up to 60,000 offered jobs. This measures Python allocations with mock API pages, excluding network and subprocess overhead. Use a synthetic preview for documentation with `runner-top --demo --png preview.png`.
 
 ## License
 

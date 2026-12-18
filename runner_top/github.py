@@ -2,12 +2,14 @@ import json
 import re
 import subprocess
 import time
-from concurrent.futures import ThreadPoolExecutor
+from collections import deque
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from datetime import datetime
 from email.parser import Parser
 from threading import Event, Lock, local
 
+from .limits import WORKERS, LimitReached, PollBudget, read_output
 from .models import Job, Snapshot, Step
 
 
@@ -40,7 +42,7 @@ def request_session(group=None):
     else:
         _worker.requests = requests
     try:
-        yield
+        yield requests
     finally:
         requests.cancel()
         if group is not None:
@@ -100,12 +102,13 @@ class PollGuard:
     def __init__(self):
         self.lock = Lock()
         self.error = None
+        self.budget = PollBudget()
 
     @contextmanager
     def workers(self):
         # Wait for requests already in flight before choosing the longest delay.
         try:
-            with ThreadPoolExecutor(4, initializer=self.attach) as pool:
+            with ThreadPoolExecutor(WORKERS, initializer=self.attach) as pool:
                 yield pool
         except GitHubCooldown:
             self.check()
@@ -113,6 +116,7 @@ class PollGuard:
 
     def attach(self):
         _worker.guard = self
+        _worker.transfer = 0
 
     def check(self):
         with self.lock:
@@ -130,17 +134,22 @@ def run(*args):
     with requests.lock:
         if requests.stop.is_set():
             raise RuntimeError("GitHub request cancelled")
-        child = subprocess.Popen(
-            args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
-        )
+        child = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         requests.children.add(child)
     try:
-        stdout, stderr = child.communicate(timeout=15)
-        return parse_response(stdout, stderr, child.returncode)
+        guard = getattr(_worker, "guard", None)
+        stdout, stderr = read_output(child, guard.budget if guard else None)
+        if guard:
+            _worker.transfer += len(stdout) + len(stderr)
+        return parse_response(
+            stdout.decode(), stderr.decode(errors="replace"), child.returncode
+        )
     finally:
         if child.poll() is None:
             child.kill()
-            child.communicate()
+        child.wait()
+        child.stdout.close()
+        child.stderr.close()
         with requests.lock:
             requests.children.discard(child)
 
@@ -149,6 +158,8 @@ def api(path):
     guard = getattr(_worker, "guard", None)
     if guard:
         guard.check()
+        if not guard.budget.can_request():
+            raise LimitReached(guard.budget.reason)
     try:
         return json.loads(
             run("gh", "api", "--include", "--hostname", "github.com", path)
@@ -198,16 +209,59 @@ def discover_repo():
         page += 1
 
 
-def pages(path, key):
-    result = []
+def page_stream(path, key):
+    """Yield one page at a time with a flag for a truncated final page."""
+    count = 0
     for page in range(1, 11):
         data = api(f"{path}{'&' if '?' in path else '?'}per_page=100&page={page}")
-        result.extend(data[key])
-        if len(result) >= data["total_count"]:
-            return result, False
-        if len(data[key]) < 100:
+        rows = data[key]
+        count += len(rows)
+        more = count < data["total_count"]
+        truncated = more and (len(rows) < 100 or page == 10)
+        yield rows, truncated
+        if truncated or not more:
             break
-    return result, True
+        del data, rows
+
+
+def pages(path, key):
+    """Keep only workflow fields needed for run selection, caching and display."""
+    result = []
+    fields = (
+        "id",
+        "name",
+        "status",
+        "updated_at",
+        "run_attempt",
+        "head_branch",
+        "head_sha",
+    )
+    for rows, partial in page_stream(path, key):
+        for row in rows:
+            run = {field: row.get(field) for field in fields}
+            if row.get("pull_requests"):
+                run["pull_requests"] = [{"number": row["pull_requests"][0]["number"]}]
+            result.append(run)
+        del rows
+    return result, partial
+
+
+def recent_runs(root):
+    fields = (
+        "id",
+        "name",
+        "updated_at",
+        "conclusion",
+        "run_number",
+        "head_branch",
+        "display_title",
+        "html_url",
+    )
+    data = api(root + "?per_page=30&status=completed")
+    return [
+        {key: run[key] for key in fields if key in run}
+        for run in data["workflow_runs"][:30]
+    ]
 
 
 def job_info(workflow, job):
@@ -255,6 +309,68 @@ def job_info(workflow, job):
     )
 
 
+def load_jobs(root, workflow, cached, budget):
+    """Project pages immediately. Never cache a truncated or interrupted run."""
+    parsed = {}
+    _worker.transfer = 0
+    try:
+        if cached:
+            _, entries, size = cached
+            budget.charge(size)
+            for job in entries.values():
+                budget.charge(jobs=1, steps=len(job.steps))
+                parsed[job.id] = job
+            return parsed, None, cached
+
+        path = f"{root}/{workflow['id']}/jobs"
+        for rows, partial in page_stream(path, "jobs"):
+            for row in rows:
+                if row["status"] == "completed":
+                    continue
+                budget.charge(jobs=1, steps=len(row.get("steps") or ()))
+                parsed[row["id"]] = job_info(workflow, row)
+            del rows
+        if partial:
+            return parsed, "Incomplete job list", None
+        return parsed, None, (time.monotonic(), parsed, _worker.transfer)
+    except LimitReached as exc:
+        return parsed, str(exc), None
+
+
+def job_results(workers, guard, root, repo, active, cache):
+    """Keep at most one workflow per worker outstanding, in status priority order."""
+    pending = {}
+    runs = deque(list(active.values())[:60])
+    priority = None
+    while True:
+        guard.check()
+        while runs and len(pending) < WORKERS:
+            # A slow running workflow must not lose its budget to a queued run.
+            if pending and runs[0][0] != priority:
+                break
+            if not guard.budget.can_request():
+                break
+            priority, workflow = runs.popleft()
+            key = (
+                repo,
+                workflow["id"],
+                workflow.get("updated_at"),
+                workflow.get("status"),
+                workflow.get("run_attempt"),
+            )
+            cached = cache.get(key)
+            if cached and time.monotonic() - cached[0] >= 75:
+                cached = None
+            future = workers.submit(load_jobs, root, workflow, cached, guard.budget)
+            pending[future] = (key, bool(cached))
+        if not pending:
+            return
+        ready, _ = wait(pending, return_when=FIRST_COMPLETED)
+        for future in ready:
+            key, reused = pending.pop(future)
+            yield key, reused, future
+
+
 def collect(a, force=False):
     root = f"repos/{a.repo}/actions/runs"
     active = {}
@@ -269,7 +385,7 @@ def collect(a, force=False):
             status: workers.submit(pages, root + "?status=" + status, "workflow_runs")
             for status in ("in_progress", "queued", "waiting", "pending")
         }
-        recent = workers.submit(api, root + "?per_page=30&status=completed")
+        recent = workers.submit(recent_runs, root)
         missing = []
         for status, task in lists.items():
             try:
@@ -292,61 +408,50 @@ def collect(a, force=False):
                 continue
             if partial:
                 notes.append(f"Incomplete {status} run list")
-            active.update((r["id"], r) for r in runs)
+            for workflow in runs:
+                active.setdefault(workflow["id"], (status, workflow))
         if len(missing) == len(lists):
             raise RuntimeError("All run lists unavailable • " + missing[0])
         if missing:
             notes.insert(0, "Missing " + " • ".join(missing))
         try:
-            done = recent.result()["workflow_runs"]
+            done = recent.result()
         except GitHubCooldown:
             raise
+        except LimitReached as exc:
+            done = []
+            notes.append(str(exc))
         except Exception:
             done = []
             notes.append("Recent outcomes unavailable")
         fetched = 0
+        truncated = False
         if len(active) > 60:
             notes.append("Showing 60 active runs")
-        tasks = []
-        for workflow in list(active.values())[:60]:
-            guard.check()
-            key = (
-                a.repo,
-                workflow["id"],
-                workflow.get("updated_at"),
-                workflow.get("status"),
-                workflow.get("run_attempt"),
-            )
-            cached = cache.get(key)
-            if cached and time.monotonic() - cached[0] < 75:
-                fresh[key] = cached
-                reused += 1
-                jobs.update(cached[1])
-                fetched += 1
-                continue
-            task = workers.submit(pages, f"{root}/{workflow['id']}/jobs", "jobs")
-            tasks.append((workflow, key, task))
-        for workflow, key, task in tasks:
+        for key, reused_run, task in job_results(
+            workers, guard, root, a.repo, active, cache
+        ):
             try:
-                rows, partial = task.result()
-                parsed = {
-                    j["id"]: job_info(workflow, j)
-                    for j in rows
-                    if j["status"] != "completed"
-                }
-                fetched += 1
-                jobs.update(parsed)
-                if partial:
-                    notes.append("Incomplete job list")
-                elif key[2]:
-                    fresh[key] = (time.monotonic(), parsed)
+                parsed, warning, entry = task.result()
             except GitHubCooldown:
                 raise
             except Exception as exc:
                 notes.append(str(exc))
+                continue
+            jobs.update(parsed)
+            if warning:
+                truncated = True
+                notes.append(warning)
+            else:
+                fetched += 1
+                reused += int(reused_run)
+                if key[2]:
+                    fresh[key] = entry
+        if guard.budget.reason:
+            notes.insert(0, guard.budget.reason)
     # Evict runs that left the active list, and never renew an entry on cache hits.
     a.job_cache = fresh
-    if active and not fetched:
+    if active and not fetched and not truncated and not guard.budget.reason:
         raise RuntimeError(notes[-1])
     return Snapshot(
         list(jobs.values()),
