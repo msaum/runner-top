@@ -45,6 +45,8 @@ Repositories load in the background, most recently pushed first. The picker show
 
 Use `runner-top -R OWNER/REPO` to skip the picker. For `--once`, `--png` and noninteractive output without `-R`, the first repository with an enabled workflow is selected automatically. No selection is saved. Demo mode stays offline.
 
+Discovery stops after 45 seconds, 100 requests, 64 MiB of responses or 5,000 repository records. Automatic workflow checks also stop at 5,000 workflows overall or 10 pages per repository. If the list is partial, choose a loaded repository or pass `-R OWNER/REPO` to bypass discovery.
+
 ![Synthetic job history](preview.png)
 
 ## Usage

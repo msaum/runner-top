@@ -87,3 +87,32 @@ def read_output(child, budget, timeout=15):
                 key.data.extend(chunk)
     child.wait(timeout=max(0, deadline - time.monotonic()))
     return stdout, stderr
+
+
+class DiscoveryBudget:
+    """One serial budget shared by repository and workflow lookups on startup."""
+
+    def __init__(self):
+        self.deadline = time.monotonic() + 45
+        self.requests = 0
+        self.bytes = 0
+        self.workflows = 0
+
+    def stop(self, reason):
+        raise LimitReached(f"Use -R OWNER/REPO. Discovery incomplete: {reason}")
+
+    def check(self):
+        if time.monotonic() >= self.deadline:
+            self.stop("time limit reached")
+
+    def begin(self):
+        self.check()
+        if self.requests >= 100 or self.bytes >= POLL_BYTES:
+            self.stop("request or byte limit reached")
+        self.requests += 1
+
+    def charge(self, size):
+        self.check()
+        self.bytes += size
+        if self.bytes > POLL_BYTES:
+            self.stop("byte limit reached")

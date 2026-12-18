@@ -17,6 +17,7 @@ from rich.text import Text
 from .display import clean, middle_ellipsis
 from .github import RequestGroup, repo_page, request_session
 from .keys import read_key
+from .limits import DiscoveryBudget
 
 
 @dataclass
@@ -130,10 +131,11 @@ class Picker:
 
 def load_pages(results, stop):
     """Fetch serially off the UI thread. Only the UI mutates picker state."""
+    budget = DiscoveryBudget()
     page = 1
     while not stop.is_set():
         try:
-            entries, more = repo_page(page)
+            entries, more = repo_page(page, budget)
         except Exception as exc:
             results.put(([], False, exc))
             return

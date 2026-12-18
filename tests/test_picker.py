@@ -71,7 +71,7 @@ class BackgroundPickerTests(unittest.TestCase):
         stop, blocked, release = Event(), Event(), Event()
         results = SimpleQueue()
 
-        def page(number):
+        def page(number, budget):
             if number == 2:
                 blocked.set()
                 release.wait(2)

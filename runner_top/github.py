@@ -9,7 +9,7 @@ from datetime import datetime
 from email.parser import Parser
 from threading import Event, Lock, local
 
-from .limits import WORKERS, LimitReached, PollBudget, read_output
+from .limits import WORKERS, DiscoveryBudget, LimitReached, PollBudget, read_output
 from .models import Job, Snapshot, Step
 
 
@@ -129,7 +129,7 @@ class PollGuard:
                 self.error = error
 
 
-def run(*args):
+def run(*args, discovery=None):
     requests = getattr(_worker, "requests", _dashboard)
     with requests.lock:
         if requests.stop.is_set():
@@ -138,7 +138,19 @@ def run(*args):
         requests.children.add(child)
     try:
         guard = getattr(_worker, "guard", None)
-        stdout, stderr = read_output(child, guard.budget if guard else None)
+        try:
+            timeout = (
+                min(15, max(0, discovery.deadline - time.monotonic()))
+                if discovery
+                else 15
+            )
+            stdout, stderr = read_output(
+                child, guard.budget if guard else discovery, timeout
+            )
+        except subprocess.TimeoutExpired:
+            if discovery:
+                discovery.stop("GitHub request timed out")
+            raise
         if guard:
             _worker.transfer += len(stdout) + len(stderr)
         return parse_response(
@@ -154,24 +166,35 @@ def run(*args):
             requests.children.discard(child)
 
 
-def api(path):
+def api(path, *, discovery=None):
     guard = getattr(_worker, "guard", None)
     if guard:
         guard.check()
         if not guard.budget.can_request():
             raise LimitReached(guard.budget.reason)
     try:
-        return json.loads(
-            run("gh", "api", "--include", "--hostname", "github.com", path)
-        )
+        command = ("gh", "api", "--include", "--hostname", "github.com", path)
+        if discovery:
+            response = run(*command, discovery=discovery)
+            discovery.check()
+            return json.loads(response)
+        return json.loads(run(*command))
     except GitHubCooldown as exc:
         if guard:
             guard.pause(exc)
         raise
 
 
-def repo_page(page):
-    repos = api(f"user/repos?sort=pushed&direction=desc&per_page=100&page={page}")
+def repo_page(page, budget):
+    if page > 50:
+        budget.stop("repository limit reached")
+    budget.begin()
+    repos = api(
+        f"user/repos?sort=pushed&direction=desc&per_page=100&page={page}",
+        discovery=budget,
+    )
+    if len(repos) > 100:
+        budget.stop("unexpected repository page size")
     return [r for r in repos if not r.get("archived") and not r.get("disabled")], len(
         repos
     ) == 100
@@ -179,23 +202,32 @@ def repo_page(page):
 
 def discover_repo():
     """Pick the most recently pushed accessible repo with an active workflow."""
+    budget = DiscoveryBudget()
     page = 1
     while True:
-        repos, more = repo_page(page)
+        repos, more = repo_page(page, budget)
         for repo in repos:
             name = repo["full_name"]
             try:
-                number = 1
-                while True:
+                for number in range(1, 11):
+                    if budget.workflows >= 5000:
+                        budget.stop("workflow limit reached")
+                    budget.begin()
                     result = api(
-                        f"repos/{name}/actions/workflows?per_page=100&page={number}"
+                        f"repos/{name}/actions/workflows?per_page=100&page={number}",
+                        discovery=budget,
                     )
-                    if any(w["state"] == "active" for w in result["workflows"]):
+                    rows = result["workflows"]
+                    budget.workflows += len(rows)
+                    if len(rows) > 100 or budget.workflows > 5000:
+                        budget.stop("workflow limit reached")
+                    if any(w["state"] == "active" for w in rows):
                         return name
-                    if number * 100 >= result["total_count"]:
+                    if len(rows) < 100 or number * 100 >= result["total_count"]:
                         break
-                    number += 1
-            except GitHubCooldown:
+                else:
+                    budget.stop("workflow page limit reached")
+            except (GitHubCooldown, LimitReached):
                 raise
             except RuntimeError as error:
                 if "rate limit" in str(error).lower() or not re.search(
